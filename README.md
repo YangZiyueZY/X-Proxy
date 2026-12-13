@@ -2,7 +2,8 @@
 
 **线上地址：<https://x.ailian.kdns.fr>**
 
-> 搜索已可用（通过登录 Cookie 抓取 `x.com/search` 的 SSR 数据，不依赖 GraphQL queryId）。
+> 搜索走 x-web GraphQL `SearchByRawQuery`（需要登录 Cookie）；帖子/用户主页免登录即可查看。
+> 列表卡片点击后进入帖子详情，页头「返回」会回到来路（搜索结果 / 用户主页 / 原帖），并优先使用浏览器历史。
 > ⚠️ 这个域名是公开的：任何拿到链接的人都能用你配置的 Cookie 做**只读**搜索。建议在
 > Cloudflare Zero Trust 里给该域名加 Access 策略（或用一个只有你知道的子域名），并在 Cookie 失效时轮换 secret。
 
