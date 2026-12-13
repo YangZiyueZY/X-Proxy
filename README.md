@@ -159,6 +159,9 @@ npx wrangler secret put UPSTREAM_RELAY    # 例如 https://relay.example.com/fet
 `429` 直接以 429 返回，避免把限流放大。视频走 `<video controls preload="none" poster>`，
 `/media/*` 透传 `Range` 并返回 206（带 Range 的请求跳过 Cache API，否则命中整段缓存会破坏拖动）。
 
+回复：帖子页只内联几条，登录态下改用 `TweetDetail` 取第一页（约 36 条），
+页脚「加载更多回复」用 `ShowMoreThreads` 游标继续翻（`/status/:id?r=…`，API 为 `/api/tweet/:id/replies`）。
+
 分页：X 端单页固定 20 条（`count` 传更大无效），搜索默认合并 2 页约 40 条并保留 `cursor` 继续翻；
 用户主页走 `UserOriginalsTimeline` 每页 20 条 + 「加载更多」。视频在帖子页由 `syndication` 补全 mp4 直链
 （详情页的 SSR 只有缩略图），`/media` 透传 `Range`，播放器带原生 controls。

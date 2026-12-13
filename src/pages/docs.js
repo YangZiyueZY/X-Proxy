@@ -46,7 +46,8 @@ export function renderDocsPage(options = {}) {
         <table class="docs-table">
           <thead><tr><th>端点</th><th>说明</th></tr></thead>
           <tbody>
-            <tr><td><code>GET /api/tweet/:id</code></td><td>单条帖子 + 回复串</td></tr>
+            <tr><td><code>GET /api/tweet/:id</code></td><td>单条帖子 + 首页回复（约 36 条）</td></tr>
+            <tr><td><code>GET /api/tweet/:id/replies?cursor=</code></td><td>回复翻页（cursor 来自上一页）</td></tr>
             <tr><td><code>GET /api/user/:screenName</code></td><td>用户资料 + 最近帖子</td></tr>
             <tr><td><code>GET /api/search?q=</code></td><td>搜索 Latest / Top，支持 cursor 翻页</td></tr>
             <tr><td><code>GET /media/:host/:path</code></td><td>媒体代理（pbs / video / abs），支持 Range</td></tr>
@@ -87,6 +88,15 @@ export function renderDocsPage(options = {}) {
           "}",
       )}
       <p class="docs-note">媒体字段 <code>src</code>/<code>poster</code> 是站内相对路径，外部调用请自行拼接站点域名。</p>
+      <p class="section-desc" style="margin-top:14px">
+        <strong>回复翻页</strong>：<code>repliesCursor</code> 非空时，用它请求
+        <code>/api/tweet/:id/replies?cursor=…</code> 拿下一页（X 每页约 36 条，可连续翻）。
+      </p>
+      ${code(
+        "curl '" + base + "/api/tweet/2118553962706055661/replies'\n" +
+          "# => { \"replies\": [...], \"cursor\": \"DAAKCgAB...\" }\n" +
+          "curl '" + base + "/api/tweet/2118553962706055661/replies?cursor=DAAKCgAB...'",
+      )}
     </section>
 
     <section class="docs-section">

@@ -165,9 +165,20 @@ const RESERVED = new Set(['favicon.ico', 'robots.txt', 'status', 'search', 'medi
 async function statusPage(request, id, screenName, xctx, ctx) {
   const cached = await readCache(request, ctx);
   if (cached) return cached;
-  const page = await getTweet(xctx, id, { screenName });
-  const from = new URL(request.url).searchParams.get('from') || '';
-  const response = html(renderStatusPage({ ...page, from }), 200, HTML_CACHE_SECONDS);
+  const reqUrl = new URL(request.url);
+  const repliesCursor = reqUrl.searchParams.get('r') || null;
+  let page;
+  if (repliesCursor) {
+    // 翻回复：复用帖子数据，只替换回复页
+    const base = await getTweet(xctx, id, { screenName, replies: false });
+    const { fetchTweetReplies } = await import('./xgraphql.js');
+    const more = await fetchTweetReplies(xctx, id, repliesCursor);
+    page = { tweet: base.tweet, replies: more.replies, repliesCursor: more.cursor, from: '/status/' + id };
+  } else {
+    page = await getTweet(xctx, id, { screenName });
+    page.from = reqUrl.searchParams.get('from') || '';
+  }
+  const response = html(renderStatusPage(page), 200, HTML_CACHE_SECONDS);
   writeCache(request, ctx, response.clone(), HTML_CACHE_SECONDS);
   return response;
 }
@@ -233,6 +244,15 @@ async function searchPage(request, url, xctx, ctx) {
 async function api(request, url, path, xctx) {
   const m = path.match(/^\/api\/tweet\/(\d+)$/);
   if (m) return json(await getTweet(xctx, m[1]));
+
+  // 帖子回复翻页：/api/tweet/:id?cursor=...
+  const mr = path.match(/^\/api\/tweet\/(\d+)\/replies$/);
+  if (mr) {
+    const cursor = url.searchParams.get('cursor') || null;
+    const { fetchTweetReplies } = await import('./xgraphql.js');
+    const page = await fetchTweetReplies(xctx, mr[1], cursor);
+    return json({ replies: page.replies, cursor: page.cursor });
+  }
 
   const mu = path.match(/^\/api\/user\/([A-Za-z0-9_]{1,15})$/);
   if (mu) return json(await getUser(xctx, mu[1]));

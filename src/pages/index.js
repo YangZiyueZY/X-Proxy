@@ -160,6 +160,11 @@ export function renderStatusPage(page) {
     ? '<span class="section-count">' + replies.length + "</span>"
     : "";
   const selfHref = "/status/" + (tweet.id || "");
+  const repliesCursor = typeof data.repliesCursor === "string" ? data.repliesCursor : "";
+  const moreRepliesHtml = repliesCursor
+    ? '<div class="load-more"><a href="' + escapeAttr(selfHref) +
+      "?r=" + encodeURIComponent(repliesCursor) + '">加载更多回复' + ARROW_DOWN_SVG + "</a></div>"
+    : "";
   const repliesHtml = replies.length
     ? renderTweetList(replies, { variant: "reply", from: selfHref })
     : renderEmpty("暂无回复", "这条帖子下没有可显示的回复。");
@@ -175,6 +180,7 @@ export function renderStatusPage(page) {
       <div class="card">
         ${repliesHtml}
       </div>
+      ${moreRepliesHtml}
     </section>
   `;
 

@@ -7,7 +7,7 @@
  */
 
 import { XError, fetchUpstream, fetchText, UA, BEARER, fetchUserSSR } from './xclient.js';
-import { extractInlineData, parseStatusData, normalizeTweet, normalizeUser, tweetsFromEntry, dedupeTweets } from './ssr.js';
+import { extractInlineData, parseStatusData, normalizeTweet, normalizeUser, tweetsFromEntry, dedupeTweets, collectConversationTweets, conversationCursor } from './ssr.js';
 
 /* ------------------------------------------------------------------ *
  * 默认 features（X web 客户端请求时携带的开关，缺失时会返回空 timeline）
@@ -451,8 +451,8 @@ export function readTimeline(tl, extra = {}) {
         cursor = c.value;
       }
       // 旧版：entry.content.cursor / cursorType / itemContent.cursor
-      if (c.cursor && (c.cursor.cursorType === 'Bottom' || c.cursor.cursorType === 'ShowMore')) cursor = c.cursor.value;
-      if (c.cursorType === 'Bottom') cursor = c.value;
+      if (c.cursor && /^(Bottom|ShowMore|ShowMoreThreads)$/.test(c.cursor.cursorType || '')) cursor = c.cursor.value;
+      if (/^(Bottom|ShowMore|ShowMoreThreads)$/.test(c.cursorType || '')) cursor = c.value;
       if (c.itemContent && c.itemContent.cursor) cursor = c.itemContent.cursor.value;
     }
   }
@@ -464,7 +464,8 @@ export function readTimeline(tl, extra = {}) {
  * 回复（TweetDetail）
  * ------------------------------------------------------------------ */
 
-export async function fetchTweetReplies(ctx, tweetId, opts = {}) {
+/** 帖子回复的一页：无 cursor 时取第一页，有 cursor 时翻页 */
+export async function fetchTweetReplies(ctx, tweetId, cursor) {
   const variables = {
     focalTweetId: String(tweetId),
     with_rux_injections: false,
@@ -474,6 +475,7 @@ export async function fetchTweetReplies(ctx, tweetId, opts = {}) {
     withVoice: true,
     withV2Timeline: true,
   };
+  if (cursor) variables.cursor = String(cursor);
   const json = await graphql(ctx, 'TweetDetail', variables, {
     fieldToggles: {
       withArticleRichContentState: false,
@@ -485,8 +487,11 @@ export async function fetchTweetReplies(ctx, tweetId, opts = {}) {
     },
   });
   const data = (json && json.data) || {};
-  const parsed = parseStatusData(data, String(tweetId));
-  return parsed.replies || [];
+  const conv = data.threaded_conversation_with_injections_v2;
+  // 翻页页可能没有焦点推文，不能用 parseStatusData 的 focal 兜底（会把唯一一条回复当成焦点滤掉）
+  const all = collectConversationTweets(conv);
+  const replies = all.filter((t) => t.id !== String(tweetId));
+  return { replies, cursor: conversationCursor(conv) };
 }
 
 /* ------------------------------------------------------------------ *

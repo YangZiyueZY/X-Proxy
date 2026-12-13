@@ -278,9 +278,17 @@ export async function getTweet(ctx, tweetId, opts = {}) {
     try {
       const parsed = await fetchStatusSSR(ctx, tweetId, opts.screenName);
       let replies = opts.replies === false ? [] : parsed.replies || [];
-      if (!replies.length) replies = await safeReplies(ctx, parsed.tweet, opts.screenName);
+      let repliesCursor = parsed.repliesCursor || null;
+      // 登录态下用 TweetDetail 取第一页回复：SSR 会话往往只内联几条且没有游标
+      if (opts.replies !== false) {
+        const extra = await safeReplies(ctx, parsed.tweet, opts.screenName);
+        if (extra.replies.length) {
+          replies = extra.replies;
+          repliesCursor = extra.cursor;
+        }
+      }
       const tweet = await fillVideoVariants(ctx, parsed.tweet);
-      return { tweet, replies, source: 'ssr' };
+      return { tweet, replies, repliesCursor, source: 'ssr' };
     } catch (err) {
       errors.push('ssr: ' + err.message);
       if (err.status === 404) throw err;
@@ -322,13 +330,14 @@ export async function fillVideoVariants(ctx, tweet) {
 
 /** SSR 页面通常已含回复；若为空且有 Cookie，则用 GraphQL TweetDetail 补 */
 async function safeReplies(ctx, tweet, screenName) {
-  // 没有登录 Cookie 时 TweetDetail 必 404，直接跳过，省一次上游往返
-  if (!(ctx && ctx.env && ctx.env.X_AUTH_TOKEN)) return [];
+  // 没有登录凭据时 TweetDetail 不可用，直接跳过，省一次上游往返
+  const env = (ctx && ctx.env) || {};
+  if (!(env.X_COOKIE || (env.X_AUTH_TOKEN && env.X_CT0))) return { replies: [], cursor: null };
   try {
     const { fetchTweetReplies } = await import('./xgraphql.js');
-    return await fetchTweetReplies(ctx, tweet.id, { screenName });
+    return await fetchTweetReplies(ctx, tweet.id);
   } catch {
-    return [];
+    return { replies: [], cursor: null };
   }
 }
 

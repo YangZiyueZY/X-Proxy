@@ -272,8 +272,11 @@ export function parseStatusData(data, tweetId) {
   if (!focal) focal = all.find((t) => t.id === String(tweetId)) || all[0] || null;
   const replies = all.filter((t) => t.id !== (focal && focal.id));
 
-  if (!focal) return { tweet: null, replies };
-  return { tweet: focal, replies };
+  // 会话只内联前几条；翻页用 ShowMoreThreads/Bottom 游标走 TweetDetail
+  const repliesCursor = conversationCursor(conv);
+
+  if (!focal) return { tweet: null, replies, repliesCursor };
+  return { tweet: focal, replies, repliesCursor };
 }
 
 /** 在 entry/tweet 结构里找第一个原始 user 对象 */
@@ -288,6 +291,29 @@ function findRawUser(node, depth = 0) {
     if (found) return found;
   }
   return null;
+}
+
+/** 把会话 instructions 里的所有推文摊平（含 conversationthread 模块里的） */
+export function collectConversationTweets(conv) {
+  const all = [];
+  if (!conv || !Array.isArray(conv.instructions)) return all;
+  for (const entry of entriesOf(conv.instructions)) all.push(...tweetsFromEntry(entry));
+  return dedupeTweets(all);
+}
+
+/** 从会话 instructions 里取「加载更多回复」的游标 */
+export function conversationCursor(conv) {
+  let cursor = null;
+  if (!conv || !Array.isArray(conv.instructions)) return cursor;
+  for (const ins of conv.instructions) {
+    const list = ins.entries || (ins.entry ? [ins.entry] : []);
+    for (const e of list) {
+      const c = e.content || {};
+      if (c.cursorType && /ShowMore|Bottom/.test(c.cursorType)) cursor = c.value;
+      if (c.__typename === 'TimelineTimelineCursor' && /ShowMore|Bottom/.test(c.cursor_type || '')) cursor = c.value;
+    }
+  }
+  return cursor;
 }
 
 /** 解析用户主页：返回 { user, tweets } */
