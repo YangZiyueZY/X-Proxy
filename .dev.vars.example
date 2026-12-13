@@ -1,0 +1,12 @@
+# 本地开发用（复制成 .dev.vars，已被 .gitignore 忽略）
+# 云上请用：npx wrangler secret put <NAME>
+#
+# 推荐：整串 Cookie（浏览器登录 x.com 后从 DevTools → Application → Cookies 复制）
+X_COOKIE="auth_token=...; ct0=...; twid=...; guest_id=...; __cuid=...; personalization_id=...; dnt=1"
+#
+# 或者只给两项（部分接口/节点会当成半登录态）
+# X_AUTH_TOKEN=...
+# X_CT0=...
+#
+# 可选：上游中继，Cloudflare 出口被 X 拦时用
+# UPSTREAM_RELAY=https://relay.example.com/fetch

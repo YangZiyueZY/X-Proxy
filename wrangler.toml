@@ -1,0 +1,22 @@
+name = "x-proxy"
+main = "src/index.js"
+compatibility_date = "2025-11-01"
+workers_dev = true
+
+# 自定义域名（Cloudflare 会自动建 DNS 记录并签发证书）
+routes = [
+  { pattern = "x.ailian.kdns.fr", custom_domain = true }
+]
+
+# 可选：KV 用于跨 isolate 缓存（当前实现只依赖 Cache API，不需要 KV）
+# [[kv_namespaces]]
+# binding = "XPROXY_KV"
+# id = "<your-kv-id>"
+
+[vars]
+# 上游中继：Cloudflare 出口 IP 被 X 拦时启用，格式 "https://relay.example.com/fetch?u={url}"
+UPSTREAM_RELAY = ""
+
+# 登录 Cookie（搜索用）请用 secret，不要写在这里：
+#   npx wrangler secret put X_AUTH_TOKEN
+#   npx wrangler secret put X_CT0

@@ -1,2 +1,217 @@
-# X-Proxy
-This is an X (Twitter) proxy service that uses Cloudflare workers
+# X Proxy · Cloudflare Worker 版 X（Twitter）只读代理
+
+**线上地址：<https://x.ailian.kdns.fr>**
+
+> 搜索已可用（通过登录 Cookie 抓取 `x.com/search` 的 SSR 数据，不依赖 GraphQL queryId）。
+> ⚠️ 这个域名是公开的：任何拿到链接的人都能用你配置的 Cookie 做**只读**搜索。建议在
+> Cloudflare Zero Trust 里给该域名加 Access 策略（或用一个只有你知道的子域名），并在 Cookie 失效时轮换 secret。
+
+把自己的 Cloudflare Worker 变成一个轻量的 X 阅读器：**帖子详情、原帖图片/视频、用户主页与最近时间线、搜索**，
+全部服务端渲染（无客户端框架、无外部字体/CDN），媒体统一走 Worker 自己的 `/media/` 代理，墙内也能直接看图。
+
+> 只读设计：不登录、不发帖、不点赞、不保存任何账号信息。可选配置你自己的 Cookie 解锁搜索。
+
+---
+
+## 1. 能力矩阵
+
+| 能力 | 免登录（默认） | 配置登录 Cookie 后 | 数据来源 |
+|---|---|---|---|
+| 单条帖子（正文/作者/互动数/浏览数/图片视频/引用） | ✅ | ✅ | `x.com/<user>/status/<id>` SSR 内联数据 |
+| 帖子回复串 | ✅（SSR 自带） | ✅ | 同上，`threaded_conversation_with_injections_v2` |
+| 用户主页（头像/简介/粉丝/加入时间）+ 最近帖子 | ✅ | ✅ | `x.com/<screen_name>` SSR 内联数据 |
+| 图片 / 视频 / 头像代理 | ✅ | ✅ | `pbs.twimg.com` / `video.twimg.com` |
+| 搜索（Latest / Top / 翻页） | ❌（X 已对未登录关闭） | ✅ | x-web GraphQL `SearchByRawQuery`（主）/ 登录态搜索页 SSR（兜底） |
+| JSON API（`/api/*`） | ✅ | ✅ | 同上 |
+
+**为什么搜索必须登录，而且为什么不能只靠 SSR？** 带登录 Cookie 时 `x.com/search?q=&f=live|top` 会内联 20 条结果
+（支持 `&cursor=` 翻页），但 **X 是否给 SSR 取决于边缘节点**：实测同一次部署，
+`SIN`（新加坡）拿到 250 KB 带数据的 SSR 页面，`SEA`（西雅图）只拿到 318 KB 的 SPA 空壳（`isSpaShell`）。
+所以搜索主通道改成 x-web 的 GraphQL `SearchByRawQuery`（JSON，和 colo 无关），SSR 仅作兜底：
+
+```
+POST/GET https://x.com/i/api/graphql/9gE3mcwUMBahNHFklwCUDA/SearchByRawQuery
+variables: { rawQuery, product: "Latest"|"Top", querySource: "typed_query", count: 20, cursor,
+             withMediaGridTweet, __relay_internal__pv__xclientsfeatures...（共 15 个） }
+headers  : authorization Bearer + cookie(auth_token/ct0/twid/...) + x-csrf-token
+```
+
+缺失变量时接口返回 `422 GRAPHQL_VALIDATION_FAILED`，`path: ["variable", "<名字>"]`，
+`searchViaGraphQL()` 会按这个路径自动补齐再重试（最多 8 轮），所以 X 以后再加开关也不会直接挂。
+另外 `SearchTimeline` 与 `TweetDetail` 的 GraphQL 接口在 guest token 下返回 **404 空响应**，
+即使附带合法的 `x-client-transaction-id` 签名头也一样；`UserTweets` 返回 200 但 timeline 只有
+`TimelineClearCache` + `TimelineTerminateTimeline`。X 只对登录会话开放时间线类接口。
+而**帖子页与用户主页的 SSR 响应里内联了与 GraphQL 等价的数据**，所以免登录也能完整浏览帖子。
+
+---
+
+## 2. 架构
+
+```
+浏览器 ──► Worker（src/index.js）
+              │
+              ├─ /                      首页（搜索框 + 帖子链接直达）
+              ├─ /status/:id            SSR 页面 → src/ssr.js 解析内联 JSON → src/pages 渲染
+              ├─ /:user/status/:id      同上（兼容 X 原链接）
+              ├─ /u/:name 或 /:name     用户主页（SSR 内联 timeline）
+              ├─ /search?q=&f=          GraphQL SearchTimeline（需 Cookie）
+              ├─ /media/<host>/<path>   pbs/video/abs 二进制代理 + Cache API
+              └─ /api/{tweet,user,search}  JSON
+```
+
+数据通道（`src/xclient.js`）：
+
+1. **SSR（首选，免登录）** — x.com 用 TanStack Start 流式渲染，页面里 `self.$R["tsr"].push(...)` 内联了
+   与 GraphQL 完全一致的响应体。`src/ssr.js` 扫描 `<script>` 里的字符串字面量 → `JSON.parse` → 合并 `data`。
+2. **syndication（兜底）** — `cdn.syndication.twimg.com/tweet-result?id=&token=`，token 由推文 ID 计算
+   `((id/1e15)*PI).toString(36)` 去掉 0 和小数点；SSR 被 Cloudflare 拦或结构变动时用。
+3. **og:`<meta>` 兜底** — 最后仍能拿到标题、正文、封面图。
+4. **GraphQL（可选，搜索用）** — `x.com/i/api/graphql/<queryId>/<Op>`；queryId 在运行时从
+   旧版 responsive-web bundle（`https://x.com/i/embed` 页面引用的 `main.<hash>.js`）里自动发现并缓存 1 小时，
+   失败时回退到内置常数。
+
+---
+
+## 3. 凭据放哪里
+
+- **云端**：登录 Cookie 只作为 Worker secret 存在，代码里没有任何密钥：
+  ```bash
+  npx wrangler secret put X_COOKIE     # 推荐：整串 Cookie
+  npx wrangler secret put X_AUTH_TOKEN # 或只给这两项
+  npx wrangler secret put X_CT0
+  npx wrangler secret list             # 确认
+  ```
+- **本地**：放 `.dev.vars`（已 gitignore，模板见 `.dev.vars.example`），dev server 启动时自动读取。
+- 仓库里不含任何账号、Cookie、邮箱等个人信息；生产配置走 `wrangler secret`。
+
+## 4. 本地运行
+
+本机只有走代理（Clash `127.0.0.1:7897`）才能访问 x.com，因此本地开发用 Node 起一个 dev server，
+把 Worker 的 `fetch` 处理器包起来，并注入一个会走 HTTP 代理的 `fetch`（workerd 不认 `HTTPS_PROXY`）。
+
+```bash
+cp .dev.vars.example .dev.vars   # 填入你的 Cookie（本地用，已被 gitignore）
+npm install          # 只装 wrangler（devDependency）
+npm run dev          # http://localhost:8787  （worker 内部 fetch 走 127.0.0.1:7897）
+PORT=8791 npm run dev            # 换端口
+X_PROXY_DISABLE=1 npm run dev    # 不走代理（直连对照，本机直连 x.com 会失败）
+npm test                         # 14 个用例：代理通道 + 真实路由冒烟
+```
+
+dev server 额外提供内存版 `caches` 垫片（`caches.default` 是 workerd 专有），所以 `/media` 在本地也能缓存。
+
+---
+
+## 5. 部署到 Cloudflare
+
+```bash
+npx wrangler login          # 浏览器授权
+npx wrangler deploy         # 首次会创建 x-proxy.<你的子域>.workers.dev
+```
+
+可选：解锁搜索（用你自己的 X 会话，只读用途）
+
+```bash
+# 浏览器登录 x.com → DevTools → Application → Cookies → https://x.com
+npx wrangler secret put X_AUTH_TOKEN   # auth_token 的值
+npx wrangler secret put X_CT0          # ct0 的值
+npx wrangler deploy
+```
+
+可选：自定义域名（`wrangler.toml`）
+
+```toml
+routes = [
+  { pattern = "x.example.com/*", zone_name = "example.com" }
+]
+```
+
+### 如果 Cloudflare 出网被 X 拦（403/429）
+
+机房 IP 被 X 风控时，可以让 Worker 通过你自己的中继取数据：任意一台机器上跑一个
+`GET /fetch?u=<encodeURIComponent(目标URL)>` 的转发服务（要求：原样透传状态码/Content-Type/二进制），
+然后：
+
+```bash
+npx wrangler secret put UPSTREAM_RELAY    # 例如 https://relay.example.com/fetch
+```
+
+`src/xclient.js:fetchUpstream()` 会自动给所有上游请求加上 `?u=` 转发参数。
+
+---
+
+## 6. 路由一览
+
+| 路径 | 说明 |
+|---|---|
+| `/` | 首页：搜索框 + 粘贴帖子链接/ID 直达 |
+| `/status/:id` | 帖子详情（正文、媒体、统计、回复串） |
+| `/:user/status/:id` | 同上，兼容 X 原链接 |
+| `/u/:name`、`/:name` | 用户主页 + 最近帖子 |
+| `/search?q=&f=latest\|top&cursor=` | 搜索（需 Cookie） |
+| `/media/pbs.twimg.com/media/XXX?format=jpg&name=large` | 媒体代理（白名单：pbs / video / abs） |
+| `/api/tweet/:id`、`/api/user/:name`、`/api/search?q=` | JSON（CORS `*`，支持 `OPTIONS` 预检） |
+| `/docs` | 可分享的 API 文档页（端点/参数/示例/错误码） |
+| `/health` | 健康检查 |
+
+缓存策略：HTML 120s（Cache API + `s-maxage`）、媒体 86400s `immutable`、JSON 60s；
+`429` 直接以 429 返回，避免把限流放大。视频走 `<video controls preload="none" poster>`，
+`/media/*` 透传 `Range` 并返回 206（带 Range 的请求跳过 Cache API，否则命中整段缓存会破坏拖动）。
+
+分页：X 端单页固定 20 条（`count` 传更大无效），搜索默认合并 2 页约 40 条并保留 `cursor` 继续翻；
+用户主页走 `UserOriginalsTimeline` 每页 20 条 + 「加载更多」。视频在帖子页由 `syndication` 补全 mp4 直链
+（详情页的 SSR 只有缩略图），`/media` 透传 `Range`，播放器带原生 controls。
+
+前端：列表/搜索结果整卡可点（内部 @、#、媒体链接仍各自可点）、720px / 420px 两级响应式断点、
+触屏与安全区适配、视频用内联 `<video controls playsinline poster>`（配合 `/media` 的 Range 可拖动进度条）。
+API 文档页在 [`/docs`](https://x.ailian.kdns.fr/docs)，JSON 接口支持任意来源 CORS（含 `OPTIONS` 预检）。
+
+> 接口细节（SSR 内联 JSON 的字段路径、syndication 全字段表、GraphQL 现状与 404 归因、queryId 来源、
+> Cloudflare 出网注意事项）见 [`research/x-api.md`](research/x-api.md)，
+> 复跑脚本：`NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:7897 node research/probe.mjs`。
+
+---
+
+## 7. 目录结构
+
+```
+src/index.js      Worker 入口：路由、媒体代理、缓存、错误页
+src/xclient.js    数据层：SSR / syndication / 限流与超时 / 对外 getTweet、getUser
+src/ssr.js        SSR 内联 JSON 提取 + Tweet/User 反序列化（兼容新旧两套 schema）
+src/xgraphql.js   GraphQL：queryId 运行时发现、guest token、Cookie 鉴权、搜索/回复
+src/media.js      媒体 URL、计数格式化（无依赖）
+src/pages/        服务端渲染页面（layout / tweet / 各页面，内联 CSS，深浅色自适应）
+scripts/dev.mjs   本地 dev server（注入走代理的 fetch + caches 垫片）
+scripts/proxy-fetch.mjs  手写 CONNECT 隧道 + HTTP/1.1 解析的 fetch 兼容实现
+test/             node:test 用例（代理通道、真实路由冒烟）
+research/         接口侦察记录（SSR 内联数据结构、GraphQL 现状、复跑脚本）
+```
+
+---
+
+## 8. 运维笔记（踩过的坑）
+
+- **Cache API 返回的 Response 头部是只读的**：命中缓存后直接 `return hit` 再 `set('x-proxy-ms')` 会抛
+  `TypeError`，线上表现为 `error code: 1101`（本地 Node 的 caches 垫片不会复现）。现在统一重建
+  `new Response(hit.body, { status, headers: new Headers(hit.headers) })`。
+- **登录态请求 HTML 页面时不能带 `Authorization: Bearer`**：Cookie + Bearer 同时出现会被 X 的机器人防护直接 403。
+  `authHeaders(ctx, { html: true })` 已处理；GraphQL（JSON）请求仍带 Bearer。
+- Cookie 失效时 `/search` 会返回"需要授权"提示页（200），而不是空白或 500。
+- **旧版 `SearchTimeline` 的 queryId 已失效**（登录态也 404）；新的 op 是 x-web 的 `SearchByRawQuery`，
+  queryId 从 SSR 页的 relay 记录（`searchQuery:{id:"...",name:"SearchByRawQuery",variables:{...}}`）里能直接抄到。
+- **Cookie 建议整串配置**：`wrangler secret put X_COOKIE`（`auth_token=...; ct0=...; twid=...; guest_id=...; __cuid=...; personalization_id=...`），
+  只配 `auth_token`+`ct0` 在部分 colo/接口上会被当成半登录态。
+- 搜索页 HTML 只缓存"有结果"的响应，避免把一次失败（0 条）缓存 2 分钟。
+- **页面内联 JS 里的正则需要用 `[/]` 而不是 `\/`**：源码写在模板字符串里时 `\/` 会被吃掉，
+  渲染出的 `/status(?:es)?/(…)/` 直接语法错误（整个脚本不执行），首页表单就会退化成 GET `/status?url=…`。
+- **`Response.redirect()` 的头部是只读的**：外层补 `x-proxy-ms` 会抛 `TypeError: immutable`（线上 = `error code: 1101`），
+  自定义 302 请用 `new Response(null, { status: 302, headers: { location } })`，或在写头处兜底重建 Response。
+- 首页两个输入框都支持直接粘贴链接：`/status?url=<链接>` 与 `/search?q=<链接>` 都会 302 到帖子详情（无 JS 也能用）。
+- 部署命令：`CLOUDFLARE_API_TOKEN=... npx wrangler deploy`；secret 用 `npx wrangler secret put X_AUTH_TOKEN`（stdin 传值）。
+
+## 9. 已知限制
+
+- 搜索/时间线依赖登录 Cookie；Cookie 失效会退回"未授权"提示页。
+- X 的 SSR 数据结构随时会变：所有解析都有 `syndication` 与 `og:` 两级兜底；解析失败返回明确错误页而不是白屏。
+- Worker 免费版单请求 CPU 10ms 级别不适用于超大视频；`/media` 只缓存 < 20MB 的响应，大视频直接流式透传。
+- 仅供个人阅读使用，请遵守 X 的服务条款；不要用于批量抓取或再分发内容。
