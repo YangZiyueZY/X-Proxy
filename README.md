@@ -22,6 +22,8 @@
 | 图片 / 视频 / 头像代理 | ✅ | ✅ | `pbs.twimg.com` / `video.twimg.com` |
 | 搜索（Latest / Top / 翻页） | ❌（X 已对未登录关闭） | ✅ | x-web GraphQL `SearchByRawQuery`（主）/ 登录态搜索页 SSR（兜底） |
 | JSON API（`/api/*`） | ✅ | ✅ | 同上 |
+| 帖子翻译（自动展示译文 + 显示原文切换） | ❌（X 原生翻译需登录） | ✅ | `POST api.x.com/2/grok/translation.json`（NDJSON）；可选 Google 兜底 |
+| 界面语言（中文 / English）与翻译语言偏好 | ✅ | ✅ | Cookie `xp_ui` / `xp_tr`，`/settings` 写入 |
 
 **为什么搜索必须登录，而且为什么不能只靠 SSR？** 带登录 Cookie 时 `x.com/search?q=&f=live|top` 会内联 20 条结果
 （支持 `&cursor=` 翻页），但 **X 是否给 SSR 取决于边缘节点**：实测同一次部署，
@@ -150,7 +152,9 @@ npx wrangler secret put UPSTREAM_RELAY    # 例如 https://relay.example.com/fet
 | `/search?q=&f=latest\|top&cursor=` | 搜索（需 Cookie） |
 | `/media/pbs.twimg.com/media/XXX?format=jpg&name=large` | 媒体代理（白名单：pbs / video / abs） |
 | `/api/tweet/:id`、`/api/user/:name`、`/api/search?q=` | JSON（CORS `*`，支持 `OPTIONS` 预检） |
-| `/docs` | 可分享的 API 文档页（端点/参数/示例/错误码） |
+| `/docs` | 可分享的 API 文档页（端点/参数/示例/错误码，中/英） |
+| `/settings?ui=zh\|en&tr=zh\|zh-TW\|en\|ja\|ko&back=/` | 保存界面语言/翻译语言 Cookie 后 302 |
+| `POST /api/translate`（也支持 GET `?id=&to=&text=&lang=`） | 翻译一条帖子（X 原生优先；失败返回 `{ok:false,reason,message}`） |
 | `/health` | 健康检查 |
 
 缓存策略：HTML 120s（Cache API + `s-maxage`）、媒体 86400s `immutable`、JSON 60s；
@@ -168,6 +172,23 @@ npx wrangler secret put UPSTREAM_RELAY    # 例如 https://relay.example.com/fet
 触屏与安全区适配、视频用内联 `<video controls playsinline poster>`（配合 `/media` 的 Range 可拖动进度条）。
 API 文档页在 [`/docs`](https://x.ailian.kdns.fr/docs)，JSON 接口支持任意来源 CORS（含 `OPTIONS` 预检）。
 
+### 翻译与语言设置
+
+- **自动翻译**：帖子（搜索结果、用户主页、详情/回复、引用帖）渲染原文后，页面内联脚本按可见性懒加载
+  `POST /api/translate`（并发 3、IntersectionObserver），成功则把正文替换为译文，下面出现
+  「译自 日本語 · 显示原文」可来回切换；与翻译语言相同（或 `und`/空以外的正常同语种）的帖子不请求。
+- **失败处理**：X 原生翻译限流/登录态失效时**不替换原文**，而是显示小提示「翻译暂不可用，已显示原文」+「重试」。
+  默认不自动走第三方兜底；需要时设置 `wrangler secret put TRANSLATE_FALLBACK` 为 `google` 可启用 Google 兜底
+  （`translate.googleapis.com/translate_a/t`，失败再试 `clients5.google.com`）。
+- **X 原生翻译**（REST，非 GraphQL）：`POST https://api.x.com/2/grok/translation.json`，
+  body `{"content_type":"POST","id":"<tweetId>","dst_lang":"zh-CN|zh-TW|en|ja|ko"}`，headers 同 GraphQL
+  （Bearer + Cookie + `x-csrf-token`）；响应是 NDJSON，按行拼接 `result.text`。需登录 Cookie，guest → 401。
+- **设置**：主页「设置」卡片选「默认语言」（界面语言：中文 / English，默认中文）和「翻译语言」
+  （中文 / 繁體中文 / English / 日本語 / 한국어，默认中文），提交 `GET /settings` 写 Cookie（1 年）后 302 回原页；
+  界面语言影响全部页面文案（中/英，含 `/docs`），HTML 缓存 key 也按语言偏好隔离。
+- 翻译接口说明与示例见 `/docs`，侦察细节见 [`research/translation.md`](research/translation.md)，
+  复跑：`NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:7897 node research/probe-translate.mjs`。
+
 > 接口细节（SSR 内联 JSON 的字段路径、syndication 全字段表、GraphQL 现状与 404 归因、queryId 来源、
 > Cloudflare 出网注意事项）见 [`research/x-api.md`](research/x-api.md)，
 > 复跑脚本：`NODE_USE_ENV_PROXY=1 HTTPS_PROXY=http://127.0.0.1:7897 node research/probe.mjs`。
@@ -182,7 +203,11 @@ src/xclient.js    数据层：SSR / syndication / 限流与超时 / 对外 getTw
 src/ssr.js        SSR 内联 JSON 提取 + Tweet/User 反序列化（兼容新旧两套 schema）
 src/xgraphql.js   GraphQL：queryId 运行时发现、guest token、Cookie 鉴权、搜索/回复
 src/media.js      媒体 URL、计数格式化（无依赖）
+src/prefs.js      语言偏好 Cookie（xp_ui / xp_tr）读写与校验
+src/translate.js  帖子翻译：X 原生 Grok 翻译（NDJSON）+ 可选 Google 兜底 + Cache API
 src/pages/        服务端渲染页面（layout / tweet / 各页面，内联 CSS，深浅色自适应）
+src/pages/i18n.js  中/英字典（184 key × 2）与语言归一化
+src/pages/client.js 页面内联脚本（i18n 配置、首页链接表单、译文懒加载）
 scripts/dev.mjs   本地 dev server（注入走代理的 fetch + caches 垫片）
 scripts/proxy-fetch.mjs  手写 CONNECT 隧道 + HTTP/1.1 解析的 fetch 兼容实现
 test/             node:test 用例（代理通道、真实路由冒烟）

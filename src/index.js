@@ -17,6 +17,8 @@
 
 import { XError, getTweet, proxyMediaUrl, isAllowedMediaHost, fetchUpstream } from './xclient.js';
 import { getUser, search } from './xgraphql.js';
+import { readPrefs, normalizeUiLang, normalizeTrLang, safeBackPath } from './prefs.js';
+import { translateTweet } from './translate.js';
 import {
   renderHomePage,
   renderStatusPage,
@@ -39,11 +41,12 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const start = Date.now();
+    const prefs = readPrefs(request);
     let response;
     try {
-      response = await route(request, url, env, ctx);
+      response = await route(request, url, env, ctx, prefs);
     } catch (err) {
-      response = handleError(err, ctx);
+      response = handleError(err, ctx, prefs.ui);
     }
     try {
       response.headers.set('x-proxy-ms', String(Date.now() - start));
@@ -60,23 +63,27 @@ export default {
   },
 };
 
-async function route(request, url, env, ctx) {
+async function route(request, url, env, ctx, prefs) {
+  prefs = prefs || { ui: 'zh', tr: 'zh' };
   // 外部调用：浏览器跨域预检
   if (request.method === 'OPTIONS') {
     return new Response(null, {
       status: 204,
       headers: {
         'access-control-allow-origin': '*',
-        'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+        'access-control-allow-methods': 'GET, HEAD, POST, OPTIONS',
         'access-control-allow-headers': '*',
         'access-control-max-age': '86400',
       },
     });
   }
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const isTranslateApi = path === '/api/translate';
+  if (request.method === 'POST') {
+    if (!isTranslateApi) return html('405 Method Not Allowed', 405);
+  } else if (request.method !== 'GET' && request.method !== 'HEAD') {
     return html('405 Method Not Allowed', 405);
   }
-  const path = url.pathname.replace(/\/+$/, '') || '/';
   const xctx = { env, waitUntil: ctx && ctx.waitUntil, fetchImpl: env.FETCH_IMPL, colo: request.cf && request.cf.colo };
 
   if (path === '/favicon.ico') return favicon();
@@ -91,12 +98,42 @@ async function route(request, url, env, ctx) {
   }
 
   if (path === '/') {
-    return cachedHtml(request, ctx, () => renderHomePage(), HTML_CACHE_SECONDS);
+    return cachedHtml(
+      request,
+      ctx,
+      () => renderHomePage({ lang: prefs.ui, tr: prefs.tr }),
+      HTML_CACHE_SECONDS,
+      prefs,
+    );
+  }
+
+  // 保存偏好：/settings?ui=zh|en&tr=zh|zh-TW|en|ja|ko&back=/
+  if (path === '/settings') {
+    const ui = normalizeUiLang(url.searchParams.get('ui'));
+    const tr = normalizeTrLang(url.searchParams.get('tr'));
+    const back = safeBackPath(url.searchParams.get('back'));
+    const secure = url.protocol === 'https:' ? '; Secure' : '';
+    const headers = new Headers({
+      location: new URL(back, url).toString(),
+      'cache-control': 'no-store',
+    });
+    headers.append('set-cookie', 'xp_ui=' + ui + '; Path=/; Max-Age=31536000; SameSite=Lax' + secure);
+    headers.append(
+      'set-cookie',
+      'xp_tr=' + encodeURIComponent(tr) + '; Path=/; Max-Age=31536000; SameSite=Lax' + secure,
+    );
+    return new Response(null, { status: 302, headers });
   }
 
   if (path === '/docs' || path === '/api/docs') {
     const searchEnabled = Boolean(env && (env.X_COOKIE || env.X_AUTH_TOKEN));
-    return cachedHtml(request, ctx, () => renderDocsPage({ origin: url.origin, searchEnabled }), 300);
+    return cachedHtml(
+      request,
+      ctx,
+      () => renderDocsPage({ origin: url.origin, searchEnabled, lang: prefs.ui }),
+      300,
+      prefs,
+    );
   }
 
   if (path.startsWith('/media/')) {
@@ -120,18 +157,25 @@ async function route(request, url, env, ctx) {
       });
     }
     return html(
-      renderErrorPage(400, '没识别到帖子 ID', '<p>示例：<code>https://x.com/user/status/2124455279358247136</code> 或纯数字 ID。</p>'),
+      renderErrorPage(
+        400,
+        prefs.ui === 'en' ? 'Could not find a post ID' : '没识别到帖子 ID',
+        prefs.ui === 'en'
+          ? '<p>Example: <code>https://x.com/user/status/2124455279358247136</code> or a numeric ID.</p>'
+          : '<p>示例：<code>https://x.com/user/status/2124455279358247136</code> 或纯数字 ID。</p>',
+        prefs.ui,
+      ),
       400,
     );
   }
 
   // /status/:id
   let m = path.match(/^\/status\/(\d+)$/);
-  if (m) return statusPage(request, m[1], null, xctx, ctx);
+  if (m) return statusPage(request, m[1], null, xctx, ctx, prefs);
 
   // /<user>/status/:id
   m = path.match(/^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)$/);
-  if (m) return statusPage(request, m[2], m[1], xctx, ctx);
+  if (m) return statusPage(request, m[2], m[1], xctx, ctx, prefs);
 
   // /search
   if (path === '/search') {
@@ -144,26 +188,34 @@ async function route(request, url, env, ctx) {
         headers: { location: new URL('/status/' + hit[1], url).toString() },
       });
     }
-    return searchPage(request, url, xctx, ctx);
+    return searchPage(request, url, xctx, ctx, prefs);
   }
 
   // /u/:name 或 /:name
   m = path.match(/^\/u\/([A-Za-z0-9_]{1,15})$/);
-  if (m) return userPage(request, m[1], xctx, ctx);
+  if (m) return userPage(request, m[1], xctx, ctx, prefs);
   m = path.match(/^\/([A-Za-z0-9_]{1,15})$/);
-  if (m && !RESERVED.has(m[1].toLowerCase())) return userPage(request, m[1], xctx, ctx);
+  if (m && !RESERVED.has(m[1].toLowerCase())) return userPage(request, m[1], xctx, ctx, prefs);
 
-  return html(renderErrorPage(404, '页面不存在', '<p><a href="/">回到首页</a></p>'), 404);
+  return html(
+    renderErrorPage(
+      404,
+      prefs.ui === 'en' ? 'Page not found' : '页面不存在',
+      prefs.ui === 'en' ? '' : '<p><a href="/">回到首页</a></p>',
+      prefs.ui,
+    ),
+    404,
+  );
 }
 
-const RESERVED = new Set(['favicon.ico', 'robots.txt', 'status', 'search', 'media', 'api', 'health', 'u', 'docs']);
+const RESERVED = new Set(['favicon.ico', 'robots.txt', 'status', 'search', 'media', 'api', 'health', 'u', 'docs', 'settings']);
 
 /* ------------------------------------------------------------------ *
  * 页面
  * ------------------------------------------------------------------ */
 
-async function statusPage(request, id, screenName, xctx, ctx) {
-  const cached = await readCache(request, ctx);
+async function statusPage(request, id, screenName, xctx, ctx, prefs) {
+  const cached = await readCache(request, ctx, prefs);
   if (cached) return cached;
   const reqUrl = new URL(request.url);
   const repliesCursor = reqUrl.searchParams.get('r') || null;
@@ -178,28 +230,35 @@ async function statusPage(request, id, screenName, xctx, ctx) {
     page = await getTweet(xctx, id, { screenName });
     page.from = reqUrl.searchParams.get('from') || '';
   }
+  page.lang = prefs.ui;
+  page.tr = prefs.tr;
   const response = html(renderStatusPage(page), 200, HTML_CACHE_SECONDS);
-  writeCache(request, ctx, response.clone(), HTML_CACHE_SECONDS);
+  writeCache(request, ctx, response.clone(), HTML_CACHE_SECONDS, prefs);
   return response;
 }
 
-async function userPage(request, screenName, xctx, ctx) {
-  const cached = await readCache(request, ctx);
+async function userPage(request, screenName, xctx, ctx, prefs) {
+  const cached = await readCache(request, ctx, prefs);
   if (cached) return cached;
   const cursor = new URL(request.url).searchParams.get('cursor') || null;
   const page = await getUser(xctx, screenName, { cursor });
   page.from = new URL(request.url).pathname + new URL(request.url).search;
+  page.lang = prefs.ui;
+  page.tr = prefs.tr;
   const response = html(renderUserPage(page), 200, cursor ? 30 : HTML_CACHE_SECONDS);
-  writeCache(request, ctx, response.clone(), cursor ? 30 : HTML_CACHE_SECONDS);
+  writeCache(request, ctx, response.clone(), cursor ? 30 : HTML_CACHE_SECONDS, prefs);
   return response;
 }
 
-async function searchPage(request, url, xctx, ctx) {
+async function searchPage(request, url, xctx, ctx, prefs) {
   const q = (url.searchParams.get('q') || '').trim();
   if (!q) {
-    return html(renderSearchPage({ query: '', product: 'Latest', tweets: [], cursor: null }), 200);
+    return html(
+      renderSearchPage({ query: '', product: 'Latest', tweets: [], cursor: null, lang: prefs.ui, tr: prefs.tr }),
+      200,
+    );
   }
-  const cached = await readCache(request, ctx);
+  const cached = await readCache(request, ctx, prefs);
   if (cached) return cached;
   const product = url.searchParams.get('f') === 'top' ? 'Top' : 'Latest';
   const cursor = url.searchParams.get('cursor') || null;
@@ -215,13 +274,20 @@ async function searchPage(request, url, xctx, ctx) {
           product,
           tweets: [],
           cursor: null,
+          lang: prefs.ui,
+          tr: prefs.tr,
           noticeTone: 'warning',
           notice: {
             html:
-              '<p>X 对未登录用户关闭了搜索接口（GraphQL <code>SearchTimeline</code> 返回 404）。' +
-              '在 Worker 上配置登录 Cookie 后即可搜索：</p>' +
-              '<p><code>wrangler secret put X_AUTH_TOKEN</code><br><code>wrangler secret put X_CT0</code></p>' +
-              '<p>登录 x.com 后在浏览器 Cookie 里复制这两项。帖子、用户主页和图片无需 Cookie。</p>',
+              prefs.ui === 'en'
+                ? '<p>X has closed search to logged-out users (GraphQL <code>SearchTimeline</code> returns 404). ' +
+                  'Configure a login cookie on the Worker to enable search:</p>' +
+                  '<p><code>wrangler secret put X_COOKIE</code> (or <code>X_AUTH_TOKEN</code> + <code>X_CT0</code>)</p>' +
+                  '<p>Copy the cookies from a browser logged in to x.com. Posts, profiles and media work without cookies.</p>'
+                : '<p>X 对未登录用户关闭了搜索接口（GraphQL <code>SearchTimeline</code> 返回 404）。' +
+                  '在 Worker 上配置登录 Cookie 后即可搜索：</p>' +
+                  '<p><code>wrangler secret put X_AUTH_TOKEN</code><br><code>wrangler secret put X_CT0</code></p>' +
+                  '<p>登录 x.com 后在浏览器 Cookie 里复制这两项。帖子、用户主页和图片无需 Cookie。</p>',
           },
         }),
         200,
@@ -230,9 +296,11 @@ async function searchPage(request, url, xctx, ctx) {
     throw err;
   }
   page.from = url.pathname + url.search;
+  page.lang = prefs.ui;
+  page.tr = prefs.tr;
   const response = html(renderSearchPage(page), 200, page.tweets && page.tweets.length ? Math.min(HTML_CACHE_SECONDS, 60) : 0);
   if (page.tweets && page.tweets.length) {
-    writeCache(request, ctx, response.clone(), Math.min(HTML_CACHE_SECONDS, 60));
+    writeCache(request, ctx, response.clone(), Math.min(HTML_CACHE_SECONDS, 60), prefs);
   }
   return response;
 }
@@ -242,6 +310,10 @@ async function searchPage(request, url, xctx, ctx) {
  * ------------------------------------------------------------------ */
 
 async function api(request, url, path, xctx) {
+  if (path === '/api/translate') {
+    return handleTranslate(request, url, xctx);
+  }
+
   const m = path.match(/^\/api\/tweet\/(\d+)$/);
   if (m) return json(await getTweet(xctx, m[1]));
 
@@ -275,6 +347,54 @@ async function api(request, url, path, xctx) {
   }
 
   return json({ error: 'not found' }, 404);
+}
+
+/* ------------------------------------------------------------------ *
+ * 翻译 API
+ * ------------------------------------------------------------------ */
+
+async function handleTranslate(request, url, xctx) {
+  let body = {};
+  if (request.method === 'POST') {
+    const ct = request.headers.get('content-type') || '';
+    if (!ct.includes('application/json')) {
+      return json({ ok: false, reason: 'invalid', message: 'content-type 需为 application/json' }, 400, true);
+    }
+    const raw = await request.text();
+    if (raw.length > 20000) {
+      return json({ ok: false, reason: 'too_long', message: '请求体过大' }, 413, true);
+    }
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return json({ ok: false, reason: 'invalid', message: 'JSON 解析失败' }, 400, true);
+    }
+  } else {
+    body = {
+      id: url.searchParams.get('id'),
+      to: url.searchParams.get('to'),
+      text: url.searchParams.get('text'),
+      lang: url.searchParams.get('lang'),
+    };
+  }
+  if (!body || typeof body !== 'object') body = {};
+
+  const id = String(body.id || '').trim();
+  const to = normalizeTrLang(body.to);
+  const text = String(body.text || '');
+  const lang = String(body.lang || '');
+  if (!/^\d{5,25}$/.test(id)) {
+    return json({ ok: false, reason: 'invalid', message: '缺少合法的帖子 ID' }, 400, true);
+  }
+  if (text.length > 3000) {
+    return json({ ok: false, reason: 'too_long', message: '正文过长，不支持翻译' }, 200, true);
+  }
+  try {
+    const result = await translateTweet(xctx, { id, to, text, lang });
+    return json(result, 200, true);
+  } catch (err) {
+    return json({ ok: false, reason: 'unavailable', message: '翻译服务异常' }, 200, true);
+  }
 }
 
 /* ------------------------------------------------------------------ *
@@ -363,38 +483,76 @@ function html(body, status = 200, cacheSeconds = 0) {
   return new Response(body, { status, headers });
 }
 
-function json(data, status = 200) {
+function json(data, status = 200, noStore = false) {
   return new Response(JSON.stringify(data, null, 2), {
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
-      'cache-control': status === 200 ? 'public, max-age=60' : 'no-store',
+      'cache-control': status === 200 && !noStore ? 'public, max-age=60' : 'no-store',
       'access-control-allow-origin': '*',
     },
   });
 }
 
-function handleError(err, ctx) {
+const EN_ERRORS = {
+  not_found: 'Post or user not found / unavailable.',
+  bad_id: 'Invalid post ID.',
+  bad_screen_name: 'Invalid username.',
+  bad_query: 'Invalid query.',
+  rate_limited: 'X rate limit reached. Please try again later.',
+  network: 'Could not reach X. Please try again later.',
+  all_channel_failed: 'Could not fetch this post.',
+  search_requires_auth: 'Search requires a login cookie on this instance.',
+  search_failed: 'Search failed. The login cookie may have expired.',
+  guest_failed: 'Could not start a guest session with X.',
+  upstream_status: 'X returned an unexpected response.',
+  graphql_error: 'X API returned an error.',
+  not_available: 'This X API is not available for the current session.',
+  empty_timeline: 'X returned an empty timeline.',
+  empty_result: 'X returned no results.',
+  parse_failed: 'Could not parse the response from X.',
+  bad_upstream: 'X returned an invalid response.',
+  unknown_op: 'Unknown upstream operation.',
+  cursor_requires_auth: 'Pagination requires a login cookie.',
+};
+
+function handleError(err, ctx, lang) {
+  const uiLang = normalizeUiLang(lang);
   if (err instanceof XError) {
-    const body = renderErrorPage(err.status, err.message, '<p><a href="/">回到首页</a></p>');
-    return html(body, err.status);
+    let message = err.message;
+    if (uiLang === 'en') {
+      message = EN_ERRORS[err.code] || (err.status === 404 ? 'Not found.' : 'The request to X failed.');
+    }
+    const extra = uiLang === 'en' ? '' : '<p><a href="/">回到首页</a></p>';
+    return html(renderErrorPage(err.status, message, extra, uiLang), err.status);
   }
-  const message = err && err.message ? err.message : String(err);
-  const body = renderErrorPage(500, '内部错误：' + message, '<p><a href="/">回到首页</a></p>');
-  return html(body, 500);
+  const rawMessage = err && err.message ? err.message : String(err);
+  const message = uiLang === 'en' ? 'Internal error: ' + rawMessage : '内部错误：' + rawMessage;
+  const extra = uiLang === 'en' ? '' : '<p><a href="/">回到首页</a></p>';
+  return html(renderErrorPage(500, message, extra, uiLang), 500);
 }
 
-async function cachedHtml(request, ctx, render, seconds) {
-  const hit = await readCache(request, ctx);
+/** 缓存 key 带上语言偏好，避免不同界面语言/翻译语言共用同一份 HTML */
+function cacheRequest(request, prefs) {
+  const u = new URL(request.url);
+  if (prefs) {
+    u.searchParams.set('__ui', prefs.ui || 'zh');
+    u.searchParams.set('__tr', prefs.tr || 'zh');
+  }
+  return new Request(u.toString(), { method: 'GET' });
+}
+
+async function cachedHtml(request, ctx, render, seconds, prefs) {
+  const hit = await readCache(request, ctx, prefs);
   if (hit) return hit;
   const response = html(render(), 200, seconds);
-  writeCache(request, ctx, response.clone(), seconds);
+  writeCache(request, ctx, response.clone(), seconds, prefs);
   return response;
 }
 
-async function readCache(request, ctx) {
+async function readCache(request, ctx, prefs) {
   try {
-    const hit = await caches.default.match(request);
+    const hit = await caches.default.match(cacheRequest(request, prefs));
     // 注意：Cache API 返回的 Response 头部是只读的，必须重建一个可写的 Response，
     // 否则外层 set('x-proxy-ms', ...) 会抛 TypeError（线上表现为 error code: 1101）
     if (hit) {
@@ -406,12 +564,12 @@ async function readCache(request, ctx) {
   return null;
 }
 
-function writeCache(request, ctx, response, seconds) {
+function writeCache(request, ctx, response, seconds, prefs) {
   if (!ctx || !ctx.waitUntil) return;
   try {
     const copy = new Response(response.body, response);
     copy.headers.set('cache-control', 'public, max-age=' + seconds);
-    ctx.waitUntil(caches.default.put(request, copy).catch(() => {}));
+    ctx.waitUntil(caches.default.put(cacheRequest(request, prefs), copy).catch(() => {}));
   } catch {}
 }
 

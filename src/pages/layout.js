@@ -4,6 +4,9 @@
  * 纯 ESM，无运行时依赖；返回字符串。
  */
 
+import { normalizeSourceLang, normalizeTrLang, normalizeUiLang, t } from "./i18n.js";
+import { i18nConfigScript, renderTranslateScript } from "./client.js";
+
 export const SITE_NAME = "X Proxy";
 export const SITE_TAGLINE = "轻量 X/Twitter 只读代理";
 
@@ -125,6 +128,17 @@ button{font:inherit}
 .home-point b{display:block;color:var(--fg);font-weight:600}
 .home-point-icon{flex:0 0 auto;display:grid;place-items:center;width:28px;height:28px;border-radius:9px;background:var(--accent-soft);color:var(--accent)}
 .home-point-icon svg{width:15px;height:15px;fill:currentColor}
+/* ---------- home settings ---------- */
+.settings-form{display:block}
+.settings-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.settings-field{min-width:0}
+.select{width:100%;height:46px;padding:0 12px;border-radius:12px;border:1px solid var(--border-strong);background:var(--surface);color:var(--fg);font-family:inherit;font-size:14.5px;cursor:pointer;transition:border-color .16s,box-shadow .16s}
+.select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.settings-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:14px}
+.settings-actions .btn{height:42px}
+.settings-hint{margin:10px 0 0;font-size:12px;line-height:1.55;color:var(--fg-faint)}
+@media (max-width:420px){.settings-grid{grid-template-columns:1fr}}
+
 /* ---------- tweet card ---------- */
 .tweet{position:relative;padding:15px 16px;background:var(--surface);transition:background-color .15s}
 .tweet + .tweet{border-top:1px solid var(--border)}
@@ -207,6 +221,17 @@ video.media--single,.media--single video{display:block;width:100%;height:auto;as
 .reveal-btn{display:inline-flex;align-items:center;justify-content:center;height:30px;padding:0 16px;border-radius:999px;border:0;background:var(--fg);color:var(--bg);font-size:12.5px;font-weight:650;cursor:pointer}
 .reveal-btn:hover{background:var(--accent);color:#fff}
 .tweet.sensitive.revealed .sensitive-mask{display:none}
+/* ---------- 译文 meta（由内联脚本插入） ---------- */
+.tweet-tr-meta{position:relative;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:7px;font-size:12.5px;line-height:1.5;color:var(--fg-faint)}
+.tweet-tr-meta .tweet-tr-sep{color:var(--fg-faint)}
+.tweet-tr-toggle{display:inline-flex;align-items:center;height:24px;padding:0 9px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--fg-muted);font-family:inherit;font-size:12px;font-weight:550;cursor:pointer;position:relative;z-index:2;white-space:nowrap}
+.tweet-tr-toggle:hover{border-color:var(--accent-border);color:var(--accent);background:var(--accent-soft)}
+.tweet-tr-meta--loading .tweet-tr-label{color:var(--fg-faint)}
+.tweet-tr-meta--error .tweet-tr-error-text{color:#9a6700}
+.tweet-tr-meta--error .tweet-tr-retry{border-color:rgba(255,173,31,.48);color:#9a6700}
+.tweet-tr-meta--error .tweet-tr-retry:hover{border-color:rgba(255,173,31,.72);color:#7a5200;background:rgba(255,173,31,.10)}
+@media (prefers-color-scheme:dark){.tweet-tr-meta--error .tweet-tr-error-text{color:#ffcf70}.tweet-tr-meta--error .tweet-tr-retry{border-color:rgba(255,173,31,.4);color:#ffcf70}}
+
 /* ---------- profile ---------- */
 .profile{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
 .profile-banner{display:block;height:148px;background:linear-gradient(125deg,var(--banner-a),var(--banner-b) 62%,var(--surface-2))}
@@ -354,71 +379,102 @@ export function attr(name, value) {
 
 /* ============================== 数字/时间格式化 ============================== */
 const numberFmt = new Intl.NumberFormat("en-US");
-const relativeFmt = new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" });
-const dateTimeFmt = new Intl.DateTimeFormat("zh-CN", {
-  year: "numeric",
-  month: "long",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-  timeZone: "Asia/Shanghai",
-});
-const dateFmt = new Intl.DateTimeFormat("zh-CN", {
-  year: "numeric",
-  month: "long",
-  day: "numeric",
-  timeZone: "Asia/Shanghai",
-});
-const monthFmt = new Intl.DateTimeFormat("zh-CN", {
-  year: "numeric",
-  month: "long",
-  timeZone: "Asia/Shanghai",
-});
+
+const RELATIVE_FMT = {
+  zh: new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" }),
+  en: new Intl.RelativeTimeFormat("en", { numeric: "auto" }),
+};
+const DATE_TIME_FMT = {
+  zh: new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: "Asia/Shanghai",
+  }),
+  en: new Intl.DateTimeFormat("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: "Asia/Shanghai",
+  }),
+};
+const DATE_FMT = {
+  zh: new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    timeZone: "Asia/Shanghai",
+  }),
+  en: new Intl.DateTimeFormat("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    timeZone: "Asia/Shanghai",
+  }),
+};
+const MONTH_FMT = {
+  zh: new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "long", timeZone: "Asia/Shanghai" }),
+  en: new Intl.DateTimeFormat("en-US", { year: "numeric", month: "long", timeZone: "Asia/Shanghai" }),
+};
 
 function trimZero(n) {
   return n.toFixed(1).replace(/\.0$/, "");
 }
 
 /**
- * 数量格式化：999 -> "999"，2150 -> "2,150"，12345 -> "1.2万"，1.2e8 -> "1.2亿"。
+ * 数量格式化：
+ *   zh: 999 -> "999"，2150 -> "2,150"，12345 -> "1.2万"，1.2e8 -> "1.2亿"
+ *   en: 999 -> "999"，2150 -> "2,150"，12345 -> "12.3K"，1.2e6 -> "1.2M"，1.2e9 -> "1.2B"
  * 字符串原样保留（例如接口已给的 "12.3K"）；null/空 返回 null（调用方据此隐藏）。
  */
-export function formatCount(value) {
+export function formatCount(value, lang = "zh") {
+  const l = normalizeUiLang(lang);
   if (value === null || value === undefined || value === "") return null;
   if (typeof value === "string") {
     const text = value.trim();
     if (!text) return null;
-    if (/^\d+$/.test(text)) return formatCount(Number(text));
+    if (/^\d+$/.test(text)) return formatCount(Number(text), l);
     return text;
   }
   const num = Number(value);
   if (!Number.isFinite(num)) return null;
   if (num < 0) return "0";
+  if (l === "en") {
+    if (num >= 1e9) return trimZero(num / 1e9) + "B";
+    if (num >= 1e6) return trimZero(num / 1e6) + "M";
+    if (num >= 1e4) return trimZero(num / 1e3) + "K";
+    return numberFmt.format(num);
+  }
   if (num >= 1e8) return trimZero(num / 1e8) + "亿";
   if (num >= 1e4) return trimZero(num / 1e4) + "万";
   return numberFmt.format(num);
 }
 
-/** 固定格式的绝对日期时间（中文、Asia/Shanghai）。 */
-export function formatDateTime(iso) {
+/** 固定格式的绝对日期时间（按界面语言；Asia/Shanghai）。 */
+export function formatDateTime(iso, lang = "zh") {
   const date = toDate(iso);
   if (!date) return "";
-  return dateTimeFmt.format(date);
+  return DATE_TIME_FMT[normalizeUiLang(lang)].format(date);
 }
 
 /** 固定格式的绝对日期。 */
-export function formatDate(iso) {
+export function formatDate(iso, lang = "zh") {
   const date = toDate(iso);
   if (!date) return "";
-  return dateFmt.format(date);
+  return DATE_FMT[normalizeUiLang(lang)].format(date);
 }
 
-/** 年月（用于"加入于 2024年1月"）。 */
-export function formatMonthYear(iso) {
+/** 年月（"加入于 2024年1月" / "Joined January 2024" 里的日期部分）。 */
+export function formatMonthYear(iso, lang = "zh") {
   const date = toDate(iso);
   if (!date) return "";
-  return monthFmt.format(date);
+  return MONTH_FMT[normalizeUiLang(lang)].format(date);
 }
 
 /** ISO 时间字符串（用于 <time datetime>）。 */
@@ -428,9 +484,13 @@ export function isoString(iso) {
 }
 
 /**
- * 相对时间：刚刚 / 3分钟前 / 5小时前 / 昨天 / 3天前，超过 8 天回落到绝对日期。
+ * 相对时间：
+ *   zh: 刚刚 / 3分钟前 / 5小时前 / 昨天 / 3天前
+ *   en: just now / 3 minutes ago / 5 hours ago / yesterday / 3 days ago
+ * 超过 8 天回落到绝对日期。第二参为界面语言，第三参可传 now（测试用）。
  */
-export function formatRelativeTime(iso, now = Date.now()) {
+export function formatRelativeTime(iso, lang = "zh", now = Date.now()) {
+  const l = normalizeUiLang(lang);
   const date = toDate(iso);
   if (!date) return "";
   const diff = date.getTime() - (now instanceof Date ? now.getTime() : Number(now));
@@ -438,11 +498,11 @@ export function formatRelativeTime(iso, now = Date.now()) {
   const MINUTE = 60 * 1000;
   const HOUR = 60 * MINUTE;
   const DAY = 24 * HOUR;
-  if (abs < 45 * 1000) return "刚刚";
-  if (abs < HOUR) return relativeFmt.format(Math.round(diff / MINUTE), "minute");
-  if (abs < DAY) return relativeFmt.format(Math.round(diff / HOUR), "hour");
-  if (abs < 8 * DAY) return relativeFmt.format(Math.round(diff / DAY), "day");
-  return dateFmt.format(date);
+  if (abs < 45 * 1000) return l === "en" ? "just now" : "刚刚";
+  if (abs < HOUR) return RELATIVE_FMT[l].format(Math.round(diff / MINUTE), "minute");
+  if (abs < DAY) return RELATIVE_FMT[l].format(Math.round(diff / HOUR), "hour");
+  if (abs < 8 * DAY) return RELATIVE_FMT[l].format(Math.round(diff / DAY), "day");
+  return DATE_FMT[l].format(date);
 }
 
 function toDate(value) {
@@ -502,23 +562,33 @@ const REVEAL_SCRIPT =
 /* ============================== 页面外壳 ============================== */
 /**
  * 渲染完整 HTML 文档。
- * @param {{title?: string, description?: string, body?: string, nav?: 'home'|'search'|'',
- *          bodyClass?: string, scripts?: string, head?: string}} options
+ * @param {{title?: string, description?: string, body?: string, nav?: 'home'|'search'|'docs'|'',
+ *          lang?: 'zh'|'en', tr?: string, bodyClass?: string, scripts?: string, head?: string,
+ *          translate?: boolean}} options
+ *   - lang: 界面语言（默认 zh），决定 <html lang> 与全部 UI 文案
+ *   - tr:   翻译目标语言（默认 zh），注入 window.__XP_I18N__，供译文脚本使用
+ *   - translate: 是否输出译文懒加载脚本；缺省按 body 是否含 data-tr-text 自动判断（只输出一次）
  */
 export function renderLayout(options = {}) {
+  const lang = normalizeUiLang(options.lang);
+  const tr = normalizeTrLang(options.tr);
   const title = options.title || "";
   const body = options.body || "";
   const nav = options.nav || "";
-  const description =
-    options.description ||
-    "通过 Cloudflare Workers 代理浏览 X（Twitter）帖子、用户主页与搜索结果：只读、轻量、服务端渲染。";
-  const documentTitle = title ? title + " · " + SITE_NAME : SITE_NAME + " · " + SITE_TAGLINE;
+  const description = options.description || t(lang, "layout.description");
+  const documentTitle = title ? title + " · " + SITE_NAME : SITE_NAME + " · " + t(lang, "site.tagline");
+  const htmlLang = lang === "en" ? "en" : "zh-CN";
+  const ogLocale = lang === "en" ? "en_US" : "zh_CN";
   const current = function (key) {
     return nav === key ? ' aria-current="page"' : "";
   };
+  // 译文脚本只在含帖子正文的页面输出一次；不支持 IO 的环境会退化为全部排队
+  const needsTranslate =
+    options.translate === undefined ? body.indexOf("data-tr-text") !== -1 : Boolean(options.translate);
+  const translateScript = needsTranslate ? renderTranslateScript(lang) : "";
 
   return `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="${htmlLang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -529,6 +599,7 @@ export function renderLayout(options = {}) {
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#08090a">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="${escapeAttr(SITE_NAME)}">
+<meta property="og:locale" content="${ogLocale}">
 <meta property="og:title" content="${escapeAttr(documentTitle)}">
 <meta property="og:description" content="${escapeAttr(description)}">
 <meta name="twitter:card" content="summary">
@@ -539,19 +610,20 @@ ${CSS}
 </style>
 <noscript><style>.tweet.sensitive .tweet-text,.tweet.sensitive .media,.tweet.sensitive .tweet-quoted{filter:none;pointer-events:auto}.sensitive-mask{display:none}</style></noscript>
 ${options.head || ""}
+${i18nConfigScript(lang, tr)}
 </head>
 <body${attr("class", options.bodyClass || "")}>
-<a class="skip-link" href="#main">跳到主要内容</a>
+<a class="skip-link" href="#main">${escapeHtml(t(lang, "layout.skip"))}</a>
 <header class="site-header">
   <div class="header-inner">
-    <a class="brand" href="/" aria-label="${escapeAttr(SITE_NAME)} 首页">
+    <a class="brand" href="/" aria-label="${escapeAttr(t(lang, "layout.brandAria", { site: SITE_NAME }))}">
       <span class="brand-mark" aria-hidden="true">X</span>
       <span class="brand-name">Proxy</span>
     </a>
-    <nav class="site-nav" aria-label="主导航">
-      <a href="/"${current("home")}>首页</a>
-      <a href="/search"${current("search")}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.25 3.75a6.5 6.5 0 1 0 4.06 11.58l4.06 4.05 1.41-1.41-4.05-4.06a6.5 6.5 0 0 0-5.48-10.16zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9z"/></svg>搜索</a>
-      <a href="/docs"${current("docs")}>API</a>
+    <nav class="site-nav" aria-label="${escapeAttr(t(lang, "layout.navAria"))}">
+      <a href="/"${current("home")}>${escapeHtml(t(lang, "nav.home"))}</a>
+      <a href="/search"${current("search")}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.25 3.75a6.5 6.5 0 1 0 4.06 11.58l4.06 4.05 1.41-1.41-4.05-4.06a6.5 6.5 0 0 0-5.48-10.16zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9z"/></svg>${escapeHtml(t(lang, "nav.search"))}</a>
+      <a href="/docs"${current("docs")}>${escapeHtml(t(lang, "nav.docs"))}</a>
     </nav>
   </div>
 </header>
@@ -560,12 +632,13 @@ ${body}
 </main>
 <footer class="site-footer">
   <div class="footer-inner">
-    <p>${escapeHtml(SITE_NAME)} · Cloudflare Workers 服务端渲染 · 只读浏览 X 公开内容</p>
-    <p><a href="/">首页</a> · <a href="/search">搜索</a> · <a href="/docs">API 文档</a> · <a href="/health">状态</a></p>
+    <p>${escapeHtml(t(lang, "layout.footerNote", { site: SITE_NAME }))}</p>
+    <p><a href="/">${escapeHtml(t(lang, "nav.home"))}</a> · <a href="/search">${escapeHtml(t(lang, "nav.search"))}</a> · <a href="/docs">${escapeHtml(t(lang, "nav.apiDocs"))}</a> · <a href="/health">${escapeHtml(t(lang, "nav.status"))}</a></p>
   </div>
 </footer>
 ${REVEAL_SCRIPT}
 ${BACK_SCRIPT}
+${translateScript}
 ${options.scripts || ""}
 </body>
 </html>`;

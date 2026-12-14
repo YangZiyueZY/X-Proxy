@@ -4,10 +4,13 @@
  * 端到端冒烟测试：起一个真实的 dev server 子进程（scripts/dev.mjs，端口 8899），
  * 用 HTTP 打它的路由。
  *
- * 两部分：
- *   1) 不依赖上游网络：/health、404、首页 HTML
- *   2) 依赖上游网络（x.com 经代理）：/status/:id、/media/*
+ * 覆盖：
+ *   1) 不依赖上游网络：/health、404、首页 HTML、/settings 302+Cookie、Cookie→页面语言/翻译配置
+ *   2) 依赖上游网络（x.com 经代理）：/status/:id、/media/*、/search（需登录态）
  *      - 默认就跑；失败时报清楚；X_PROXY_LIVE=0 可跳过
+ *   3) 本轮新增：/settings（ui/tr/back 白名单、防开放重定向、Set-Cookie）、
+ *      xp_ui / xp_tr Cookie 驱动的 <html lang>、英文界面（Settings 卡片）、
+ *      __XP_I18N__ 配置脚本、帖子/搜索页 data-tr-text 翻译钩子与译文脚本
  *
  * 若 src/index.js 或 src/pages/ 还没实现（其他人并行开发中），整个文件优雅 skip 并提示，
  * 而不是 hard fail。
@@ -156,6 +159,92 @@ function assertStatus(res, body, expected, label) {
   );
 }
 
+/* -------------------- 本轮新增用例的小工具 -------------------- */
+
+/** 读 .dev.vars（只用来判断服务端有没有 X 登录凭据；不打印内容）。 */
+function readDevVars() {
+  try {
+    const text = fs.readFileSync(path.join(ROOT, '.dev.vars'), 'utf8');
+    const out = {};
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq < 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      let value = trimmed.slice(eq + 1).trim();
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+      ) {
+        value = value.slice(1, -1);
+      }
+      if (key) out[key] = value;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+const devVars = readDevVars();
+const HAS_X_CREDENTIAL = Boolean(
+  process.env.X_COOKIE ||
+    devVars.X_COOKIE ||
+    ((process.env.X_AUTH_TOKEN || devVars.X_AUTH_TOKEN) && (process.env.X_CT0 || devVars.X_CT0)),
+);
+
+function skipIfNoCredential(t) {
+  if (!HAS_X_CREDENTIAL) {
+    t.skip('拿不到 X_COOKIE / X_AUTH_TOKEN+X_CT0（.dev.vars 与环境变量都没有），跳过需要登录态的用例');
+    return true;
+  }
+  return false;
+}
+
+/** 解析 Set-Cookie（Node 24 的 Headers.getSetCookie()），返回 { name: { value, raw, attrs } }。 */
+function readSetCookies(res) {
+  const list = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+  const map = {};
+  for (const raw of list) {
+    const [pair, ...attrs] = raw.split(';');
+    const eq = pair.indexOf('=');
+    if (eq < 0) continue;
+    map[pair.slice(0, eq).trim()] = {
+      value: pair.slice(eq + 1).trim(),
+      raw,
+      attrs: attrs.map((s) => s.trim()),
+    };
+  }
+  return map;
+}
+
+// dev server 把交给 worker 的请求 URL 固定为 http://localhost:PORT（见 scripts/dev.mjs），
+// 所以 worker 用 new URL(back, url) 生成的 Location 是 localhost 而不是 127.0.0.1。
+// 两者都是本机；测试接受任一，但必须不是站外域。
+const LOCAL_ORIGINS = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
+
+function assertLocalLocation(location, label) {
+  assert.ok(location, `${label}：应返回 Location 响应头`);
+  const target = new URL(location, BASE);
+  assert.ok(
+    LOCAL_ORIGINS.has(target.origin),
+    `${label}：Location 应指向本站（127.0.0.1 或 localhost），实际 ${location}`,
+  );
+  return target;
+}
+
+/** 取页面里注入的 window.__XP_I18N__ = { ui, tr } 配置。 */
+function i18nConfig(html) {
+  const m = html.match(/window\.__XP_I18N__=(\{[^<]*?\});/);
+  if (!m) return null;
+  try {
+    return JSON.parse(m[1]);
+  } catch {
+    return null;
+  }
+}
+
 /* -------------------- 不依赖网络的用例 -------------------- */
 
 test('/health 返回 200 且内容健康', async (t) => {
@@ -271,3 +360,209 @@ test('dev server 日志包含请求行（方法/路径/状态/耗时）', async 
   );
   console.log('  ✔ 日志格式正确');
 });
+
+/* -------------------- 设置 / 语言偏好（本轮新增） -------------------- */
+
+test('/settings：302 回站内 back，并种下 xp_ui / xp_tr Cookie', async (t) => {
+  if (skipIfNotReady(t)) return;
+
+  const { res } = await fetchLocal('/settings?ui=en&tr=zh-TW&back=%2Fsearch%3Fq%3Dx', {
+    redirect: 'manual',
+  });
+  assert.equal(res.status, 302, `/settings 应 302，实际 ${res.status}`);
+
+  const location = res.headers.get('location');
+  const target = assertLocalLocation(location, '/settings');
+  assert.equal(
+    target.pathname + target.search,
+    '/search?q=x',
+    `应回到 back 指定的站内路径，实际 ${location}`,
+  );
+
+  const cookies = readSetCookies(res);
+  const rawList = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+  assert.ok(cookies.xp_ui, `应设置 xp_ui Cookie，实际：${rawList.join(' | ')}`);
+  assert.ok(cookies.xp_tr, `应设置 xp_tr Cookie，实际：${rawList.join(' | ')}`);
+  assert.equal(cookies.xp_ui.value, 'en', 'xp_ui 应为 en');
+  assert.equal(cookies.xp_tr.value, 'zh-TW', 'xp_tr 应为 zh-TW');
+  for (const [name, c] of Object.entries(cookies)) {
+    assert.match(c.raw, /Path=\//, `${name} Cookie 应有 Path=/`);
+    assert.match(c.raw, /SameSite=Lax/i, `${name} Cookie 应有 SameSite=Lax`);
+    assert.match(c.raw, /Max-Age=\d+/i, `${name} Cookie 应有 Max-Age`);
+  }
+  assert.match(res.headers.get('cache-control') || '', /no-store/i, '/settings 响应不应被缓存');
+  console.log(`  ✔ /settings 302 -> ${target.pathname}${target.search}（xp_ui=en, xp_tr=zh-TW）`);
+});
+
+test('/settings：非法 ui/tr 归一化为 zh，缺省也是 zh；POST 405', async (t) => {
+  if (skipIfNotReady(t)) return;
+
+  const bad = await fetchLocal('/settings?ui=fr&tr=fr&back=%2Fdocs', { redirect: 'manual' });
+  assert.equal(bad.res.status, 302, `/settings 应 302，实际 ${bad.res.status}`);
+  let cookies = readSetCookies(bad.res);
+  assert.equal(cookies.xp_ui?.value, 'zh', '非法 ui 应归一化为 zh');
+  assert.equal(cookies.xp_tr?.value, 'zh', '非法 tr 应归一化为 zh');
+  assert.equal(new URL(bad.res.headers.get('location'), BASE).pathname, '/docs', 'back=/docs 应保留');
+
+  const bare = await fetchLocal('/settings', { redirect: 'manual' });
+  assert.equal(bare.res.status, 302, `/settings（无参数）应 302，实际 ${bare.res.status}`);
+  cookies = readSetCookies(bare.res);
+  assert.equal(cookies.xp_ui?.value, 'zh', '缺省 ui 应为 zh');
+  assert.equal(cookies.xp_tr?.value, 'zh', '缺省 tr 应为 zh');
+  assert.equal(new URL(bare.res.headers.get('location'), BASE).pathname, '/', '缺省 back 应回首页');
+
+  const post = await fetchLocal('/settings?ui=en', { method: 'POST', redirect: 'manual' });
+  assert.equal(post.res.status, 405, `POST /settings 应 405，实际 ${post.res.status}`);
+  console.log('  ✔ 归一化 zh / 默认值 / POST 405');
+});
+
+test('/settings：back 只允许站内路径（防开放重定向）', async (t) => {
+  if (skipIfNotReady(t)) return;
+
+  // 原始 query 片段（不再 encode），覆盖 //host、绝对 URL、编码斜杠、javascript: 等绕过手法
+  const evilQueries = [
+    'back=//evil.com/x',
+    'back=https://evil.com/x',
+    'back=/%2F%2Fevil.com',
+    'back=javascript:alert(1)',
+    'back=evil.com/steal',
+  ];
+  for (const q of evilQueries) {
+    const { res } = await fetchLocal(`/settings?${q}`, { redirect: 'manual' });
+    assert.equal(res.status, 302, `${q} 应 302，实际 ${res.status}`);
+    const loc = res.headers.get('location') || '';
+    const target = assertLocalLocation(loc, q);
+    assert.equal(target.pathname, '/', `${q} 应回退到首页，实际 Location=${loc}`);
+  }
+
+  for (const back of ['/u/foo', '/docs?x=1', '/status/1234567890123456789']) {
+    const { res } = await fetchLocal('/settings?back=' + encodeURIComponent(back), { redirect: 'manual' });
+    assert.equal(res.status, 302, `back=${back} 应 302，实际 ${res.status}`);
+    const target = new URL(res.headers.get('location') || '', BASE);
+    assert.equal(target.pathname + target.search, back, `站内 back=${back} 应原样保留`);
+  }
+  console.log('  ✔ 站外 back 回退首页，站内 back 原样保留');
+});
+
+test('首页默认（无 Cookie）：<html lang="zh-CN"> + 中文设置卡片 + 默认翻译配置', async (t) => {
+  if (skipIfNotReady(t)) return;
+
+  const { res, body } = await fetchLocal('/');
+  assertStatus(res, body, 200, '首页（默认 zh）');
+  assert.match(body, /<html lang="zh-CN">/, '默认应输出 <html lang="zh-CN">');
+  assert.match(body, /action="\/settings"/, '首页应有设置表单（提交到 /settings）');
+  assert.match(body, /设置/, '中文界面应包含「设置」');
+  const cfg = i18nConfig(body);
+  assert.deepEqual(
+    cfg,
+    { ui: 'zh', tr: 'zh' },
+    `默认 __XP_I18N__ 应为 {ui:"zh",tr:"zh"}，实际 ${JSON.stringify(cfg)}`,
+  );
+
+  // 显式 Cookie xp_ui=zh 也应得到中文界面
+  const explicit = await fetchLocal('/', { headers: { cookie: 'xp_ui=zh' } });
+  assertStatus(explicit.res, explicit.body, 200, '首页（xp_ui=zh）');
+  assert.match(explicit.body, /<html lang="zh-CN">/, 'xp_ui=zh 应输出 <html lang="zh-CN">');
+  console.log('  ✔ 默认 / xp_ui=zh -> lang=zh-CN, 设置卡片, __XP_I18N__={ui:zh,tr:zh}');
+});
+
+test('Cookie xp_ui=en：<html lang="en"> + 英文界面（含 Settings 卡片）', async (t) => {
+  if (skipIfNotReady(t)) return;
+
+  const { res, body } = await fetchLocal('/', { headers: { cookie: 'xp_ui=en' } });
+  assertStatus(res, body, 200, '首页（xp_ui=en）');
+  assert.match(body, /<html lang="en">/, 'xp_ui=en 应输出 <html lang="en">');
+  assert.match(body, /action="\/settings"/, '英文首页也应有设置表单');
+  assert.match(body, /Settings/, '英文界面应包含 Settings');
+  assert.doesNotMatch(body, /设置/, '英文界面不应出现中文「设置」');
+  const cfg = i18nConfig(body);
+  assert.deepEqual(
+    cfg,
+    { ui: 'en', tr: 'zh' },
+    `xp_ui=en 且未设 xp_tr 时 __XP_I18N__ 应为 {ui:"en",tr:"zh"}，实际 ${JSON.stringify(cfg)}`,
+  );
+  console.log('  ✔ xp_ui=en -> lang=en, Settings 卡片, __XP_I18N__={ui:en,tr:zh}');
+});
+
+test('Cookie xp_tr：__XP_I18N__.tr 反映翻译目标语言', async (t) => {
+  if (skipIfNotReady(t)) return;
+
+  for (const tr of ['ja', 'zh-TW', 'en']) {
+    const { res, body } = await fetchLocal('/', { headers: { cookie: `xp_tr=${tr}` } });
+    assertStatus(res, body, 200, `首页（xp_tr=${tr}）`);
+    const cfg = i18nConfig(body);
+    assert.deepEqual(
+      cfg,
+      { ui: 'zh', tr },
+      `xp_tr=${tr} 时 __XP_I18N__ 应为 {ui:"zh",tr:"${tr}"}，实际 ${JSON.stringify(cfg)}`,
+    );
+  }
+  console.log('  ✔ xp_tr=ja/zh-TW/en 均注入 __XP_I18N__.tr');
+});
+
+test(`/status：data-tr-text + 译文脚本 + __XP_I18N__（en/ja，需要网络）`, async (t) => {
+  if (skipIfNotReady(t)) return;
+  if (skipIfNoLive(t)) return;
+
+  const started = Date.now();
+  const { res, body } = await fetchLocal(`/status/${STATUS_ID}`, {
+    headers: { cookie: 'xp_ui=en; xp_tr=ja' },
+  });
+  const elapsed = Date.now() - started;
+
+  if (res.status !== 200) {
+    assert.fail(
+      `GET /status/${STATUS_ID}（en/ja）期望 200，实际 ${res.status}（${elapsed}ms）。` +
+        `\n可能原因：upstream x.com 经代理不可达 / 该推文被删除。` +
+        `\n响应体前缀：${body.slice(0, 300)}` +
+        `\n服务器日志末尾：\n${serverLogs.split('\n').slice(-10).join('\n')}`,
+    );
+  }
+
+  assert.match(res.headers.get('content-type') || '', /text\/html/i, '帖子页 content-type 应为 text/html');
+  assert.match(body, /<html lang="en">/, 'xp_ui=en 的帖子页应 <html lang="en">');
+  assert.deepEqual(
+    i18nConfig(body),
+    { ui: 'en', tr: 'ja' },
+    '帖子页应注入 __XP_I18N__={ui:"en",tr:"ja"}',
+  );
+  const hooks = (body.match(/data-tr-text/g) || []).length;
+  assert.ok(hooks > 0, '帖子页应带 data-tr-text 翻译钩子');
+  assert.match(body, new RegExp(`data-tweet-id="${STATUS_ID}"`), '主帖正文应带 data-tweet-id');
+  assert.match(body, /__xpTr/, '帖子页应注入译文懒加载脚本（__xpTr）');
+  console.log(`  ✔ /status en/ja -> 200, lang=en, tr=ja, data-tr-text×${hooks}, ${elapsed}ms`);
+});
+
+test('/search：data-tr-text + 翻译配置脚本（需要网络 + X_COOKIE）', async (t) => {
+  if (skipIfNotReady(t)) return;
+  if (skipIfNoLive(t)) return;
+  if (skipIfNoCredential(t)) return;
+
+  const started = Date.now();
+  const { res, body } = await fetchLocal('/search?q=' + encodeURIComponent('原神'), {
+    headers: { cookie: 'xp_ui=en; xp_tr=ja' },
+  });
+  const elapsed = Date.now() - started;
+
+  if (res.status !== 200) {
+    assert.fail(
+      `GET /search?q=原神（en/ja）期望 200，实际 ${res.status}（${elapsed}ms）。` +
+        `\n可能原因：X_COOKIE 过期 / 搜索被限流 / upstream 不可达。` +
+        `\n响应体前缀：${body.slice(0, 300)}` +
+        `\n服务器日志末尾：\n${serverLogs.split('\n').slice(-10).join('\n')}`,
+    );
+  }
+
+  assert.match(res.headers.get('content-type') || '', /text\/html/i, '搜索页 content-type 应为 text/html');
+  assert.match(body, /<html lang="en">/, 'xp_ui=en 的搜索页应 <html lang="en">');
+  assert.deepEqual(
+    i18nConfig(body),
+    { ui: 'en', tr: 'ja' },
+    '搜索页应注入 __XP_I18N__={ui:"en",tr:"ja"}',
+  );
+  const hooks = (body.match(/data-tr-text/g) || []).length;
+  assert.ok(hooks > 0, '搜索结果页应带 data-tr-text 翻译钩子（实际 0 个：搜索结果可能为空或登录态失效）');
+  assert.match(body, /__xpTr/, '搜索页应注入译文懒加载脚本（__xpTr）');
+  console.log(`  ✔ /search en/ja -> 200, data-tr-text×${hooks}, ${elapsed}ms`);
+});
+

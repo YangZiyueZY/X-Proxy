@@ -165,6 +165,26 @@ export const tweetEdgeCase = {
   sensitive: false,
 };
 
+// 日文帖（用于验证 lang='ja' → 翻译目标 ja 时前端跳过、以及「译自 日语」来源）
+export const tweetJa = {
+  id: "2124455279358247004",
+  url: "https://x.com/tokyo_night/status/2124455279358247004",
+  createdAt: ago(4),
+  text: "東京の夜は静かだ。雨上がりの路地が好き。\n#夜景 #写真",
+  lang: "ja",
+  author: {
+    name: "東京の夜",
+    screenName: "tokyo_night",
+    avatar: "/media/pbs.twimg.com/profile_images/1700000003/tokyo_400x400.jpg",
+    verified: false,
+  },
+  stats: { replies: 2, reposts: 7, likes: 310, views: "4,120" },
+  media: [],
+  quoted: null,
+  replyTo: null,
+  sensitive: false,
+};
+
 export const replyOne = {
   id: "2124455279358247137",
   url: "https://x.com/nightwalk/status/2124455279358247137",
@@ -212,6 +232,12 @@ export const statusPageNoReplies = { tweet: tweetTwoPhotos, replies: [] };
 
 export const statusPageSensitive = { tweet: tweetVideoSensitive, replies: [replyTwo] };
 
+/** 英文界面样例（UI 全英文，帖子内容仍为原语言） */
+export const statusPageEn = Object.assign({}, statusPage, { lang: "en", tr: "en" });
+
+/** 英文界面 + 翻译目标日语（验证「译自 日语」与 data-lang="ja"） */
+export const statusPageJa = { tweet: tweetJa, replies: [replyOne], lang: "en", tr: "ja" };
+
 export const userPage = {
   user: {
     id: "1234567890",
@@ -237,6 +263,8 @@ export const userPageWithBanner = {
   tweets: [],
 };
 
+export const userPageEn = Object.assign({}, userPage, { lang: "en", tr: "en" });
+
 export const searchPage = {
   query: "原神",
   product: "Latest",
@@ -258,6 +286,8 @@ export const searchPageEmpty = {
   cursor: null,
 };
 
+export const searchPageEn = Object.assign({}, searchPage, { lang: "en", tr: "en" });
+
 /** 全部样例的命名空间导出，便于测试按名取用。 */
 export const fixtures = {
   quotedTweet,
@@ -266,14 +296,19 @@ export const fixtures = {
   tweetFourPhotos,
   tweetVideoSensitive,
   tweetEdgeCase,
+  tweetJa,
   replyOne,
   replyTwo,
   statusPage,
   statusPageNoReplies,
   statusPageSensitive,
+  statusPageEn,
+  statusPageJa,
   userPage,
   userPageWithBanner,
+  userPageEn,
   searchPage,
   searchPageTop,
   searchPageEmpty,
+  searchPageEn,
 };

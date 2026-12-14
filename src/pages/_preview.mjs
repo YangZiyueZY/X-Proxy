@@ -14,10 +14,11 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
+  renderDocsPage,
   renderErrorPage,
   renderHomePage,
   renderSearchPage,
@@ -30,15 +31,31 @@ import {
   statusPage,
   statusPageNoReplies,
   statusPageSensitive,
+  statusPageEn,
+  statusPageJa,
   userPage,
   userPageWithBanner,
+  userPageEn,
   searchPage,
   searchPageTop,
   searchPageEmpty,
+  searchPageEn,
 } from "./_fixtures.mjs";
 
 import { linkify } from "./tweet.js";
 import { CSS, CSS_TOKENS } from "./layout.js";
+import {
+  TR_LANGS,
+  UI_LANGS,
+  dictionaryStats,
+  langName,
+  messageKeys,
+  normalizeSourceLang,
+  normalizeTrLang,
+  normalizeUiLang,
+  t,
+} from "./i18n.js";
+import { i18nConfigScript, renderHomeScript, renderTranslateScript } from "./client.js";
 
 const HERE = import.meta.dirname;
 const OUT_DIR = process.env.PREVIEW_OUT || "/tmp/x-proxy-pages";
@@ -81,6 +98,20 @@ const outputs = {
     "<p>示例附加信息：<code>/status/abc</code> 不是合法的帖子 ID。</p>"
   ),
   "error-500.html": renderErrorPage(500, "上游接口暂时没有响应。"),
+  "home-en.html": renderHomePage({ lang: "en", tr: "en" }),
+  "home-tr-hant.html": renderHomePage({ lang: "zh", tr: "zh-TW" }),
+  "status-en.html": renderStatusPage(statusPageEn),
+  "status-ja.html": renderStatusPage(statusPageJa),
+  "user-en.html": renderUserPage(userPageEn),
+  "search-en.html": renderSearchPage(searchPageEn),
+  "error-en-404.html": renderErrorPage(
+    404,
+    "This post does not exist.",
+    "<p>Error code <code>not_found</code>.</p>",
+    "en"
+  ),
+  "docs.html": renderDocsPage({ origin: "https://x.example", searchEnabled: true }),
+  "docs-en.html": renderDocsPage({ origin: "https://x.example", searchEnabled: false, lang: "en" }),
 };
 
 /* ============================== 断言 ============================== */
@@ -103,7 +134,20 @@ function hasNot(html, needle, label) {
 const BALANCE_TAGS = [
   "div", "article", "section", "span", "a", "svg", "form", "ul", "li",
   "p", "header", "footer", "nav", "main", "h1", "h2", "time", "button", "label", "code",
+  "select", "option", "table", "thead", "tbody", "tr", "th", "td", "pre", "strong", "b",
 ];
+
+/** 取出页面里的所有内联 <script>（不含外链，本层不应出现外链脚本）。 */
+function inlineScripts(html) {
+  const out = [];
+  const re = /<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi;
+  let match = re.exec(html);
+  while (match !== null) {
+    out.push(match[1]);
+    match = re.exec(html);
+  }
+  return out;
+}
 
 function checkBalanced(html, label) {
   const stripped = html
@@ -324,7 +368,8 @@ has(statsVariants, "50.2K", "views 为字符串时原样展示");
 has(statsVariants, 'title="浏览 50.2K"', "views 字符串用于 title");
 check(
   "bookmarks=null 不影响渲染",
-  statsVariants.includes("tweet-stats") && !statsVariants.includes("undefined")
+  statsVariants.includes("tweet-stats") &&
+    !statsVariants.replace(/<script[\s\S]*?<\/script>/g, "").includes("undefined")
 );
 
 /* ---------- 设计系统令牌 ---------- */
@@ -334,6 +379,375 @@ has(CSS_TOKENS, "--maxw:680px", "最大内容宽度 680px");
 has(CSS, "border-radius:var(--radius)", "卡片圆角令牌");
 has(CSS, "@media (prefers-reduced-motion:reduce)", "减少动效偏好");
 check("无外部字体/CDN 引用", !/fonts.googleapis|cdn.|<link[^>]+href="http/i.test(CSS + outputs["home.html"]));
+
+/* ============================== i18n 字典与工具 ============================== */
+const dict = dictionaryStats();
+check(
+  "i18n 中英键数一致",
+  dict.zh === dict.en && dict.missingInEn.length === 0 && dict.extraInEn.length === 0,
+  JSON.stringify(dict)
+);
+check("i18n 字典规模 >= 150 键", dict.zh >= 150, "zh=" + dict.zh + " en=" + dict.en);
+check("界面语言白名单 zh,en", UI_LANGS.join(",") === "zh,en");
+check("翻译语言白名单 zh,zh-TW,en,ja,ko", TR_LANGS.join(",") === "zh,zh-TW,en,ja,ko");
+check(
+  "默认界面语言为中文",
+  normalizeUiLang(undefined) === "zh" &&
+    normalizeUiLang("") === "zh" &&
+    normalizeUiLang("zh") === "zh" &&
+    normalizeUiLang("EN") === "en" &&
+    normalizeUiLang("fr") === "zh"
+);
+check(
+  "normalizeTrLang 识别 5 个 code 与别名",
+  normalizeTrLang("zh") === "zh" &&
+    normalizeTrLang("zh-TW") === "zh-TW" &&
+    normalizeTrLang("zh-tw") === "zh-TW" &&
+    normalizeTrLang("zh-Hant") === "zh-TW" &&
+    normalizeTrLang("zh-cn") === "zh" &&
+    normalizeTrLang("ja") === "ja" &&
+    normalizeTrLang("bogus") === "zh"
+);
+check(
+  "normalizeSourceLang 与 translate.js 的 langBase 对齐",
+  normalizeSourceLang("zh-cn") === "zh" &&
+    normalizeSourceLang("zh-Hans") === "zh" &&
+    normalizeSourceLang("zh-tw") === "zh-TW" &&
+    normalizeSourceLang("zh-Hant") === "zh-TW" &&
+    normalizeSourceLang("en-US") === "en" &&
+    normalizeSourceLang("ja") === "ja" &&
+    normalizeSourceLang("und") === "" &&
+    normalizeSourceLang("qme") === "" &&
+    normalizeSourceLang("") === ""
+);
+check(
+  "跳过判定：同语言跳过",
+  normalizeSourceLang("zh-cn") === normalizeTrLang("zh") &&
+    normalizeSourceLang("zh-Hant") === normalizeTrLang("zh-TW") &&
+    normalizeSourceLang("ja") === normalizeTrLang("ja") &&
+    normalizeSourceLang("en") === normalizeTrLang("en")
+);
+check(
+  "跳过判定：简↔繁互译不跳过",
+  normalizeSourceLang("zh") !== normalizeTrLang("zh-TW") &&
+    normalizeSourceLang("zh-TW") !== normalizeTrLang("zh")
+);
+check(
+  "跳过判定：未知/空语言不跳过",
+  normalizeSourceLang("und") === "" &&
+    normalizeSourceLang("qme") === "" &&
+    normalizeSourceLang("") === "" &&
+    normalizeSourceLang("und") !== normalizeTrLang("zh")
+);
+check(
+  "langName：中英名称与未知回退",
+  langName("ja", "zh") === "日语" &&
+    langName("ja", "en") === "Japanese" &&
+    langName("zh-TW", "en") === "Traditional Chinese" &&
+    langName("zh", "zh") === "中文" &&
+    langName("en", "zh") === "英语" &&
+    langName("", "zh") === "" &&
+    langName("und", "en") === "" &&
+    langName("qme", "zh") === ""
+);
+check(
+  "t() 中文变量替换",
+  t("zh", "search.meta", { query: "原神", product: "Latest", count: 40 }) ===
+    "关于 “原神” 的 Latest 结果 · 本页 40 条"
+);
+check("t() 英文变量替换", t("en", "user.onPage", { count: 40 }) === "40 on this page");
+check("t() 未知 key 回退 key", t("en", "no.such.key") === "no.such.key");
+check("t() 未知语言回退中文", t("fr", "nav.home") === "首页");
+
+// 每个 key 的中英占位符集合必须一致（避免英文丢 {vars}）
+const placeholderMismatches = [];
+for (const key of messageKeys()) {
+  const zhVars = (t("zh", key).match(/\{(\w+)\}/g) || []).slice().sort().join(",");
+  const enVars = (t("en", key).match(/\{(\w+)\}/g) || []).slice().sort().join(",");
+  if (zhVars !== enVars) placeholderMismatches.push(key + "(" + zhVars + " vs " + enVars + ")");
+}
+check("中英占位符集合一致", placeholderMismatches.length === 0, placeholderMismatches.join(" ; "));
+
+// 英文 UI 文案不得残留中文（docs 代码样例、语言原生名 ui.*/tr.* 除外）
+const cjkUiKeys = messageKeys().filter((key) => {
+  if (key.startsWith("docs.")) return false;
+  if (key.startsWith("ui.") || key.startsWith("tr.")) return false;
+  return /[\u4e00-\u9fff]/.test(t("en", key));
+});
+check("英文 UI 文案不含中文", cjkUiKeys.length === 0, cjkUiKeys.join(","));
+
+// 动态拼接的 key（tr.zh / ui.en / error.title.404 等）必须齐全
+const dynamicMissing = [];
+for (const code of TR_LANGS) {
+  for (const l of UI_LANGS) if (t(l, "tr." + code) === "tr." + code) dynamicMissing.push(l + ":tr." + code);
+}
+for (const code of UI_LANGS) {
+  for (const l of UI_LANGS) if (t(l, "ui." + code) === "ui." + code) dynamicMissing.push(l + ":ui." + code);
+}
+for (const code of [400, 401, 403, 404, 410, 429, 500, 502, 503, 504]) {
+  for (const l of UI_LANGS) {
+    if (t(l, "error.title." + code) === "error.title." + code) dynamicMissing.push(l + ":error.title." + code);
+  }
+}
+check("动态 key（tr.* / ui.* / error.title.*）齐全", dynamicMissing.length === 0, dynamicMissing.join(","));
+
+// 源码里写死的 i18n key（t(lang, "...") / t0("...") / 硬编码 key 字面量）都必须在字典里
+const sourceFiles = ["layout.js", "tweet.js", "index.js", "docs.js", "client.js"].map((file) =>
+  join(HERE, file)
+);
+const usedKeys = new Set();
+for (const file of sourceFiles) {
+  const text = readFileSync(file, "utf8");
+  for (const m of text.matchAll(/(?:\bt|t0)\(\s*(?:lang|l|"zh"|"en")\s*,\s*"([A-Za-z0-9_.-]+)"/g)) {
+    usedKeys.add(m[1]);
+  }
+  for (const m of text.matchAll(
+    /"((?:docs|home|search|status|user|tweet|nav|error|common|media|stat|sensitive|tr|layout|site|back|ui)\.[A-Za-z0-9.-]+)"/g
+  )) {
+    usedKeys.add(m[1]);
+  }
+}
+const knownKeys = new Set(messageKeys());
+const missingKeys = [...usedKeys].filter((key) => !key.endsWith(".") && !knownKeys.has(key));
+check("源码引用的 i18n key 均在字典中", missingKeys.length === 0, missingKeys.join(","));
+
+/* ============================== 首页设置卡片 ============================== */
+has(home, 'class="settings-form" action="/settings" method="get"', "首页设置表单 GET /settings");
+has(home, '<input type="hidden" name="back" value="/">', "设置表单 hidden back=/");
+has(home, '<select class="select" id="set-ui" name="ui">', "设置：界面语言 select");
+has(home, '<select class="select" id="set-tr" name="tr">', "设置：翻译语言 select");
+has(home, '<option value="zh" selected>中文</option>', "界面语言默认选中中文");
+has(home, '<option value="zh-TW">繁體中文</option>', "翻译语言含繁體中文");
+has(home, '<option value="en">English</option>', "翻译语言含 English");
+has(home, '<option value="ja">日本語</option>', "翻译语言含日本語");
+has(home, '<option value="ko">한국어</option>', "翻译语言含한국어");
+has(home, "帖子翻译由 X 原生翻译提供；失败时保留原文并给出提示。", "设置卡说明（翻译来源与失败提示）");
+has(home, ">保存设置</button>", "设置保存按钮");
+check(
+  "设置卡位于 hero 之后、试试这些之前",
+  home.indexOf('id="home-settings"') > home.indexOf('class="hero"') &&
+    home.indexOf('id="home-settings"') < home.indexOf('id="home-try"')
+);
+
+const homeHant = outputs["home-tr-hant.html"];
+has(homeHant, '<option value="zh-TW" selected>繁體中文</option>', "tr=zh-TW 时预选繁體中文");
+has(homeHant, 'window.__XP_I18N__={"ui":"zh","tr":"zh-TW"}', "tr=zh-TW 注入配置");
+
+const homeEn = outputs["home-en.html"];
+has(homeEn, '<html lang="en">', "英文首页 html lang=en");
+has(homeEn, "<title>X Proxy · Lightweight read-only X/Twitter proxy</title>", "英文首页 title");
+has(homeEn, "<h1>Browse X in a lightweight interface</h1>", "英文首页大标题");
+has(homeEn, 'aria-label="Main navigation"', "英文导航 aria-label");
+has(homeEn, "Skip to main content", "英文 skip link");
+has(homeEn, 'id="home-settings">Settings</h2>', "英文设置卡片标题");
+has(homeEn, ">Interface language</label>", "英文界面语言标签");
+has(homeEn, ">Translation language</label>", "英文翻译语言标签");
+has(homeEn, ">Save settings</button>", "英文保存按钮");
+has(homeEn, '<option value="zh">Chinese</option>', "英文翻译语言 Chinese");
+has(homeEn, '<option value="zh-TW">Traditional Chinese</option>', "英文翻译语言 Traditional Chinese");
+has(homeEn, '<option value="ja">Japanese</option>', "英文翻译语言 Japanese");
+has(homeEn, '<option value="ko">Korean</option>', "英文翻译语言 Korean");
+has(homeEn, '<option value="en" selected>English</option>', "英文界面下 tr=en 预选");
+has(homeEn, 'window.__XP_I18N__={"ui":"en","tr":"en"}', "英文首页注入配置");
+has(homeEn, 'href="/search?q=Design&amp;f=latest"', "英文首页话题 chips 本地化");
+has(homeEn, "Post translations come from X", "英文设置说明");
+has(homeEn, '>API docs</a>', "英文页脚 API docs");
+has(homeEn, '>Status</a>', "英文页脚 Status");
+hasNot(homeEn, "在轻量界面里浏览 X", "英文首页无中文标题");
+hasNot(homeEn, "保存设置", "英文首页无中文保存按钮");
+
+/* ============================== 英文 / 日文页面 ============================== */
+const statusEn = outputs["status-en.html"];
+has(statusEn, '<html lang="en">', "英文详情页 html lang=en");
+has(statusEn, "<title>Post by Douyin cos · X Proxy</title>", "英文详情页 title");
+has(statusEn, 'Replying to <a href="/u/nightwalk">@nightwalk</a>', "英文 replyTo 提示");
+has(statusEn, 'id="replies-heading">Replies', "英文回复区标题");
+has(statusEn, "3 hours ago", "英文相对时间 3 hours ago");
+has(statusEn, 'aria-label="Verified"', "英文认证徽章 aria");
+has(statusEn, ">Likes</span>", "英文统计标签 Likes");
+has(statusEn, ">Views</span>", "英文统计标签 Views");
+has(statusEn, ">Replies</span>", "英文统计标签 Replies");
+hasNot(statusEn, "3小时前", "英文详情页无中文相对时间");
+hasNot(statusEn, '回复 <a href="/u/nightwalk">', "英文详情页无中文 replyTo");
+
+const statusJa = outputs["status-ja.html"];
+has(statusJa, 'data-tr-text data-tweet-id="2124455279358247004" data-lang="ja"', "日文帖 data-lang=ja");
+has(statusJa, 'window.__XP_I18N__={"ui":"en","tr":"ja"}', "日文帖页面注入 tr=ja");
+has(statusJa, 'id="replies-heading">Replies', "日文帖页界面仍为英文");
+
+const userEn = outputs["user-en.html"];
+has(userEn, "<title>@ItsMell326821 on X · X Proxy</title>", "英文用户页 title");
+has(userEn, "Joined January 2024", "英文加入时间");
+has(userEn, "<b>12.3K</b> Followers", "英文粉丝数 12345 -> 12.3K");
+has(userEn, "<b>678</b> Following", "英文关注数");
+has(userEn, 'aria-label="Default banner"', "英文默认封面 aria");
+has(userEn, ">Recent posts", "英文最近帖子标题");
+has(userEn, "2 on this page", "英文本页计数 2 on this page");
+has(userEn, 'tweet-tr-meta', "英文用户页含译文样式");
+hasNot(userEn, "最近帖子", "英文用户页无中文最近帖子");
+hasNot(userEn, "加入于", "英文用户页无中文加入于");
+
+const searchEn = outputs["search-en.html"];
+has(searchEn, 'placeholder="Search posts, users or keywords"', "英文搜索 placeholder");
+has(searchEn, 'aria-label="Search result order"', "英文排序 tab aria");
+has(searchEn, '<label class="sr-only" for="q">Search keywords</label>', "英文搜索框 label");
+has(searchEn, "Latest results for “原神” · 2 on this page", "英文结果计数");
+has(searchEn, ">Load more", "英文加载更多");
+has(searchEn, "<title>Search “原神” · X Proxy</title>", "英文搜索页 title");
+hasNot(searchEn, "没有找到相关帖子", "英文搜索页空态不显示");
+
+const errorEn = outputs["error-en-404.html"];
+has(errorEn, '<html lang="en">', "英文错误页 html lang=en");
+has(errorEn, ">Page not found<", "英文 404 标题");
+has(errorEn, 'class="btn btn-primary" href="/">Back to home</a>', "英文返回首页按钮");
+has(errorEn, 'class="btn btn-ghost" href="/search">Search</a>', "英文去搜索按钮");
+has(errorEn, "<title>404 Page not found · X Proxy</title>", "英文错误页 title");
+hasNot(errorEn, "页面走丢了", "英文错误页无中文标题");
+
+/* ============================== 译文钩子 / 配置 / 脚本 ============================== */
+const statusZh = outputs["status.html"];
+has(statusZh, 'data-tr-text data-tweet-id="2124455279358247136" data-lang="zh"', "帖子正文带 data-tr-text/tweet-id/lang");
+has(statusZh, 'data-tr-text data-tweet-id="2124400000000000123" data-lang="zh"', "引用帖正文带 data-tr-text");
+check("详情页译文钩子 = 4（正文 + 引用 + 2 条回复）", (statusZh.match(/data-tr-text data-tweet-id=/g) || []).length === 4);
+check("用户主页译文钩子 = 每条帖子正文", (outputs["user.html"].match(/data-tr-text data-tweet-id=/g) || []).length === 2);
+check("搜索页译文钩子 = 3（含引用）", (outputs["search.html"].match(/data-tr-text data-tweet-id=/g) || []).length === 3);
+
+has(statusZh, 'window.__XP_I18N__={"ui":"zh","tr":"zh"}', "注入 window.__XP_I18N__");
+check(
+  "译文脚本每页只输出一次",
+  (statusZh.match(/\/api\/translate/g) || []).length === 1,
+  "count=" + (statusZh.match(/\/api\/translate/g) || []).length
+);
+check("首页不输出译文脚本", !home.includes('querySelectorAll("[data-tr-text]")'));
+check(
+  "文档/错误页不输出译文脚本",
+  !outputs["docs.html"].includes('querySelectorAll("[data-tr-text]")') &&
+    !error404.includes('querySelectorAll("[data-tr-text]")')
+);
+has(statusZh, 'querySelectorAll("[data-tr-text]")', "脚本选择 [data-tr-text]");
+has(statusZh, "MAX_CONCURRENT = 3", "并发上限 3");
+has(statusZh, "TIMEOUT_MS = 15000", "请求超时 15s");
+has(statusZh, "AbortController", "超时使用 AbortController");
+has(statusZh, '"/api/translate"', "调用 /api/translate");
+has(statusZh, 'method: "POST"', "POST 请求");
+has(statusZh, "text: item.text, to: TR, lang: item.lang", "请求带 id/text/to/lang");
+has(statusZh, "from && from === normTag(TR)", "同语言跳过判定");
+has(statusZh, "IntersectionObserver", "IntersectionObserver 懒加载");
+has(statusZh, 'setAttribute("role", "status")', "译文 meta role=status");
+has(statusZh, 'setAttribute("aria-live", "polite")', "译文 meta aria-live=polite");
+has(statusZh, '"loading":"翻译中…"', "中文「翻译中」文案");
+has(statusZh, '"from":"译自 {lang}"', "中文「译自」文案");
+has(statusZh, '"showOriginal":"显示原文"', "中文「显示原文」");
+has(statusZh, '"showTranslation":"显示译文"', "中文「显示译文」");
+has(statusZh, '"failed":"翻译暂不可用，已显示原文"', "中文失败提示");
+has(statusZh, '"failedRate":"X 翻译限流，已显示原文"', "中文限流提示");
+has(statusZh, '"retry":"重试"', "中文重试");
+has(statusZh, '"ja":"日语"', "中文语言名表含日语");
+has(statusZh, '"names"', "注入语言名称表");
+
+has(statusEn, '"loading":"Translating…"', "英文「Translating」文案");
+has(statusEn, '"from":"Translated from {lang}"', "英文 Translated from 文案");
+has(statusEn, '"showOriginal":"Show original"', "英文 Show original");
+has(statusEn, '"showTranslation":"Show translation"', "英文 Show translation");
+has(statusEn, '"failed":"Translation unavailable — showing the original"', "英文失败提示");
+has(statusEn, '"failedRate":"X translation is rate-limited — showing the original"', "英文限流提示");
+has(statusEn, '"retry":"Retry"', "英文 Retry");
+has(statusEn, '"ja":"Japanese"', "英文语言名表 Japanese");
+has(statusEn, '"zh-TW":"Traditional Chinese"', "英文语言名表 Traditional Chinese");
+
+const statusZhScripts = inlineScripts(statusZh);
+check("详情页内联脚本 4 段（配置/显示/返回/译文）", statusZhScripts.length === 4, "count=" + statusZhScripts.length);
+check("首页内联脚本 4 段（配置/显示/返回/表单）", inlineScripts(home).length === 4, "count=" + inlineScripts(home).length);
+
+/* ============================== 文档页 ============================== */
+const docsZh = outputs["docs.html"];
+has(docsZh, "<title>API 文档 · X Proxy</title>", "中文文档 title");
+has(docsZh, "端点总览", "中文文档端点总览");
+has(docsZh, "POST /api/translate", "文档含翻译端点行");
+has(docsZh, "GET /settings", "文档含设置端点行");
+has(docsZh, "8 · 翻译与设置", "文档含翻译与设置小节");
+has(docsZh, 'aria-current="page"', "文档页导航高亮");
+
+const docsEn = outputs["docs-en.html"];
+has(docsEn, '<html lang="en">', "英文文档 html lang=en");
+has(docsEn, "<title>API docs · X Proxy</title>", "英文文档 title");
+has(docsEn, "Endpoint overview", "英文文档端点总览");
+has(docsEn, "Errors and status codes", "英文文档错误码小节");
+has(docsEn, "This instance has no login cookie", "英文文档未配置 Cookie 说明");
+has(docsEn, "video range (returns 206 + Content-Range)", "英文文档代码注释本地化");
+has(docsEn, "Quick start", "英文文档 Quick start");
+hasNot(docsEn, "端点总览", "英文文档无中文端点总览");
+hasNot(docsEn, "单条帖子", "英文文档无中文小节标题");
+hasNot(docsEn, "本实例未配置搜索用 Cookie", "英文文档无中文 Cookie 说明");
+
+/* ============================== 默认值 / 兼容性 ============================== */
+check(
+  "renderHomePage() 零参 = 中文界面 + 翻译中文",
+  renderHomePage().includes('<html lang="zh-CN">') &&
+    renderHomePage().includes('window.__XP_I18N__={"ui":"zh","tr":"zh"}')
+);
+check(
+  "非法 lang/tr 回退默认",
+  (() => {
+    const html = renderHomePage({ lang: "fr", tr: "xx" });
+    return html.includes('<html lang="zh-CN">') && html.includes('window.__XP_I18N__={"ui":"zh","tr":"zh"}');
+  })()
+);
+check(
+  "renderErrorPage 第 4 参 lang（默认中文）",
+  renderErrorPage(404, "x", "", "en").includes(">Page not found<") &&
+    renderErrorPage(404, "x").includes(">页面走丢了<")
+);
+
+/* ============================== 样式：设置卡 / 译文 meta ============================== */
+has(CSS, ".settings-form{", "设置卡样式");
+has(CSS, ".select{", "select 样式");
+has(CSS, ".tweet-tr-meta{", "译文 meta 样式");
+has(CSS, ".tweet-tr-toggle{", "译文按钮样式");
+has(CSS, ".tweet-tr-meta--error", "译文失败提示样式");
+has(CSS, ".tweet-tr-meta--loading", "译文加载样式");
+
+/* ============================== 无漏翻 key 泄漏 ============================== */
+const leakedKeys = [];
+for (const key of messageKeys()) {
+  for (const [name, html] of Object.entries(outputs)) {
+    if (html.includes(key)) leakedKeys.push(key + "@" + name);
+  }
+}
+check("渲染结果无 i18n key 泄漏", leakedKeys.length === 0, leakedKeys.slice(0, 12).join(", "));
+
+/* ============================== 内联脚本语法校验（new Function） ============================== */
+let inlineScriptTotal = 0;
+let inlineScriptParsed = 0;
+for (const [name, html] of Object.entries(outputs)) {
+  const scripts = inlineScripts(html);
+  inlineScriptTotal += scripts.length;
+  scripts.forEach((code, index) => {
+    try {
+      new Function(code);
+      inlineScriptParsed += 1;
+    } catch (error) {
+      check(name + " 内联脚本 #" + (index + 1) + " 可解析", false, String(error && error.message));
+    }
+  });
+  check(name + " 恰好一个 __XP_I18N__ 配置脚本", (html.match(/window\.__XP_I18N__=/g) || []).length === 1);
+}
+check("内联脚本全部语法可解析", inlineScriptParsed === inlineScriptTotal && inlineScriptTotal > 0, inlineScriptParsed + "/" + inlineScriptTotal);
+
+for (const [label, html] of [
+  ["renderTranslateScript('zh')", renderTranslateScript("zh")],
+  ["renderTranslateScript('en')", renderTranslateScript("en")],
+  ["renderHomeScript('zh')", renderHomeScript("zh")],
+  ["renderHomeScript('en')", renderHomeScript("en")],
+  ["i18nConfigScript('en','ja')", i18nConfigScript("en", "ja")],
+]) {
+  try {
+    new Function(inlineScripts(html)[0]);
+    check(label + " 可解析", true);
+  } catch (error) {
+    check(label + " 可解析", false, String(error && error.message));
+  }
+}
 
 /* ============================== 健壮性：不会抛异常 ============================== */
 const guards = [
@@ -365,9 +779,16 @@ for (const [name, html] of Object.entries(outputs)) {
 }
 
 /* ============================== node --check 语法校验 ============================== */
-const modules = ["layout.js", "tweet.js", "index.js", "_fixtures.mjs", "_preview.mjs"].map((file) =>
-  join(HERE, file)
-);
+const modules = [
+  "layout.js",
+  "tweet.js",
+  "index.js",
+  "docs.js",
+  "i18n.js",
+  "client.js",
+  "_fixtures.mjs",
+  "_preview.mjs",
+].map((file) => join(HERE, file));
 for (const file of modules) {
   const result = spawnSync(process.execPath, ["--check", file], { encoding: "utf8" });
   check("node --check " + file.split("/").pop(), result.status === 0, (result.stderr || "").trim());

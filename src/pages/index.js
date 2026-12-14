@@ -1,7 +1,13 @@
 /**
  * src/pages/index.js
- * 页面层汇总导出：首页 / 帖子详情 / 用户主页 / 搜索 / 错误页。
+ * 页面层汇总导出：首页 / 帖子详情 / 用户主页 / 搜索 / 错误页（+ docs 重导出）。
  * 全部为服务端渲染，返回完整 HTML 字符串。
+ *
+ * 国际化：
+ *   - 每个页面函数从参数对象读取 lang（'zh'|'en'，默认 zh）与 tr（翻译目标语言，默认 zh）
+ *   - renderHomePage({lang, tr})，零参 = 中文/中文
+ *   - renderErrorPage(status, message, extraHtml, lang)，第 4 参默认 zh
+ *   - 所有界面文案走 i18n.js；X 内容（正文/昵称/简介）保持原样，不翻译
  */
 
 import {
@@ -13,11 +19,14 @@ import {
   searchHref,
   userHref,
 } from "./layout.js";
-import { linkify, renderTweet, renderTweetList } from "./tweet.js";
+import { linkify, renderTweet, renderTweetList, verifiedBadge } from "./tweet.js";
+import { TR_LANGS, UI_LANGS, normalizeTrLang, normalizeUiLang, t } from "./i18n.js";
+import { renderHomeScript } from "./client.js";
+import { renderDocsPage } from "./docs.js";
 
 export { renderLayout } from "./layout.js";
 export { renderTweet, renderTweetList, renderMedia, renderQuoted, renderAvatar } from "./tweet.js";
-export { renderDocsPage } from "./docs.js";
+export { renderDocsPage };
 
 /* ============================== 内部工具 ============================== */
 const ARROW_LEFT_SVG =
@@ -88,6 +97,7 @@ function renderEmpty(title, text) {
  *   - 以 "<" 开头的字符串：视为可信 HTML（由 Worker 侧生成，勿放用户输入）
  *   - { html?, text?, tone? } 对象：html 原样插入，text 转义
  * tone: 'warning'（默认） | 'info'
+ * 注意：notice 文案由 Worker 传入（目前为中文），页面层不做翻译。
  */
 function renderNotice(notice, tone) {
   if (notice === null || notice === undefined) return "";
@@ -120,7 +130,7 @@ function backLink(href, label, withBack) {
   return (
     '<div class="page-top"><a class="back-link" href="' + escapeAttr(href) + '"' +
     (withBack ? " data-back" : "") + ">" +
-    ARROW_LEFT_SVG + escapeHtml(label || "首页") + "</a></div>"
+    ARROW_LEFT_SVG + escapeHtml(label || t("zh", "nav.home")) + "</a></div>"
   );
 }
 
@@ -130,32 +140,42 @@ function safeFrom(value) {
   return v.startsWith("/") && !v.startsWith("//") ? v : "";
 }
 
-/** 根据来源生成返回链接（标题 + 目标） */
-function backTarget(from) {
-  if (!from) return { href: "/", label: "首页", withBack: false };
-  if (from.startsWith("/search")) return { href: from, label: "搜索结果", withBack: true };
-  if (from.startsWith("/u/")) return { href: from, label: "用户主页", withBack: true };
-  if (from.startsWith("/status/")) return { href: from, label: "原帖", withBack: true };
-  return { href: from, label: "返回上一页", withBack: true };
+/** 根据来源生成返回链接（已本地化的标题 + 目标） */
+function backTarget(from, lang) {
+  if (!from) return { href: "/", label: t(lang, "nav.home"), withBack: false };
+  if (from.startsWith("/search")) return { href: from, label: t(lang, "back.searchResults"), withBack: true };
+  if (from.startsWith("/u/")) return { href: from, label: t(lang, "back.profile"), withBack: true };
+  if (from.startsWith("/status/")) return { href: from, label: t(lang, "back.originalPost"), withBack: true };
+  return { href: from, label: t(lang, "back.previous"), withBack: true };
 }
 
 /* ============================== 帖子详情页 ============================== */
 /**
- * @param {{tweet: object, replies: object[]}} page
+ * @param {{tweet: object, replies: object[], repliesCursor?: string, from?: string,
+ *          lang?: 'zh'|'en', tr?: string}} page
  * @returns {string} HTML
  */
 export function renderStatusPage(page) {
   const data = page && typeof page === "object" ? page : {};
+  const lang = normalizeUiLang(data.lang);
+  const tr = normalizeTrLang(data.tr);
   const tweet = data.tweet && typeof data.tweet === "object" ? data.tweet : null;
   if (!tweet) {
-    return renderErrorPage(404, "没有找到这条帖子。", "<p>它可能已被删除、设为私密，或者链接中的 ID 不正确。</p>");
+    return renderErrorPage(
+      404,
+      t(lang, "status.missing"),
+      "<p>" + escapeHtml(t(lang, "status.missingHint")) + "</p>",
+      lang
+    );
   }
   const replies = (Array.isArray(data.replies) ? data.replies : []).filter(Boolean);
   const from = safeFrom(data.from);
-  const back = backTarget(from);
+  const back = backTarget(from, lang);
   const author = tweet.author && typeof tweet.author === "object" ? tweet.author : {};
-  const authorName = firstText(author.name, author.screenName, "未知用户");
-  const description = snippet(tweet.text) || "来自 @" + firstText(author.screenName, "用户") + " 的帖子";
+  const authorName = firstText(author.name, author.screenName, t(lang, "common.unknownUser"));
+  const description =
+    snippet(tweet.text) ||
+    t(lang, "status.from", { name: firstText(author.screenName, t(lang, "common.unknownUser")) });
   const countHtml = replies.length
     ? '<span class="section-count">' + replies.length + "</span>"
     : "";
@@ -163,20 +183,21 @@ export function renderStatusPage(page) {
   const repliesCursor = typeof data.repliesCursor === "string" ? data.repliesCursor : "";
   const moreRepliesHtml = repliesCursor
     ? '<div class="load-more"><a href="' + escapeAttr(selfHref) +
-      "?r=" + encodeURIComponent(repliesCursor) + '">加载更多回复' + ARROW_DOWN_SVG + "</a></div>"
+      "?r=" + encodeURIComponent(repliesCursor) + '">' +
+      escapeHtml(t(lang, "status.loadMoreReplies")) + ARROW_DOWN_SVG + "</a></div>"
     : "";
   const repliesHtml = replies.length
-    ? renderTweetList(replies, { variant: "reply", from: selfHref })
-    : renderEmpty("暂无回复", "这条帖子下没有可显示的回复。");
+    ? renderTweetList(replies, { variant: "reply", from: selfHref, lang: lang })
+    : renderEmpty(t(lang, "status.noReplies"), t(lang, "status.noRepliesHint"));
 
   const body = `
     ${backLink(back.href, back.label, back.withBack)}
-    <h1 class="sr-only">${escapeHtml(authorName)} 的帖子</h1>
+    <h1 class="sr-only">${escapeHtml(t(lang, "status.heading", { name: authorName }))}</h1>
     <div class="card">
-      ${renderTweet(tweet, { variant: "detail" })}
+      ${renderTweet(tweet, { variant: "detail", lang: lang })}
     </div>
     <section aria-labelledby="replies-heading">
-      <h2 class="section-head" id="replies-heading">回复${countHtml}</h2>
+      <h2 class="section-head" id="replies-heading">${escapeHtml(t(lang, "status.replies"))}${countHtml}</h2>
       <div class="card">
         ${repliesHtml}
       </div>
@@ -185,28 +206,39 @@ export function renderStatusPage(page) {
   `;
 
   return renderLayout({
-    title: authorName + " 的帖子",
+    title: t(lang, "status.heading", { name: authorName }),
     description: description,
     body: body,
+    lang: lang,
+    tr: tr,
   });
 }
 
 /* ============================== 用户主页 ============================== */
 /**
- * @param {{user: object, tweets: object[]}} page
+ * @param {{user: object, tweets: object[], cursor?: string, from?: string,
+ *          lang?: 'zh'|'en', tr?: string}} page
  * @returns {string} HTML
  */
 export function renderUserPage(page) {
   const data = page && typeof page === "object" ? page : {};
+  const lang = normalizeUiLang(data.lang);
+  const tr = normalizeTrLang(data.tr);
   const user = data.user && typeof data.user === "object" ? data.user : null;
   if (!user) {
-    return renderErrorPage(404, "没有找到这个用户。", "<p>账号可能不存在，或用户名拼写有误。</p>");
+    return renderErrorPage(
+      404,
+      t(lang, "user.missing"),
+      "<p>" + escapeHtml(t(lang, "user.missingHint")) + "</p>",
+      lang
+    );
   }
   const tweets = (Array.isArray(data.tweets) ? data.tweets : []).filter(Boolean);
-  const name = firstText(user.name, user.screenName, "未知用户");
+  const name = firstText(user.name, user.screenName, t(lang, "common.unknownUser"));
   const screenName = firstText(user.screenName);
   const bio = firstText(user.bio);
-  const description = snippet(bio, 140) || "@" + (screenName || name) + " 在 X 上的主页";
+  const description =
+    snippet(bio, 140) || t(lang, "user.description", { name: screenName || name });
 
   const avatarSrc = safeImageUrl(user.avatar);
   const avatarHtml = avatarSrc
@@ -218,11 +250,10 @@ export function renderUserPage(page) {
   const bannerHtml = bannerSrc
     ? '<div class="profile-banner"><img src="' + escapeAttr(bannerSrc) +
       '" alt="" loading="lazy" decoding="async"></div>'
-    : '<div class="profile-banner" role="img" aria-label="默认封面"></div>';
+    : '<div class="profile-banner" role="img" aria-label="' +
+      escapeAttr(t(lang, "user.defaultBanner")) + '"></div>';
 
-  const verified = user.verified
-    ? '<svg class="badge" viewBox="0 0 24 24" role="img" aria-label="已认证" focusable="false"><path fill="#1d9bf0" d="M22.25 12c0-1.43-.88-2.67-2.19-3.34.46-1.39.2-2.9-.81-3.91s-2.52-1.27-3.91-.81c-.67-1.31-1.91-2.19-3.34-2.19s-2.67.88-3.34 2.19c-1.39-.46-2.9-.2-3.91.81s-1.27 2.52-.81 3.91c-1.31.67-2.19 1.91-2.19 3.34s.88 2.67 2.19 3.34c-.46 1.39-.2 2.9.81 3.91s2.52 1.27 3.91.81c.67 1.31 1.91 2.19 3.34 2.19s2.67-.88 3.34-2.19c1.39.46 2.9.2 3.91-.81s1.27-2.52.81-3.91c1.31-.67 2.19-1.91 2.19-3.34zm-11.71 4.2L6.8 12.46l1.41-1.42 2.26 2.26 4.8-5.23 1.47 1.36-6.2 6.77z"/></svg>'
-    : "";
+  const verified = user.verified ? verifiedBadge(lang) : "";
 
   const metaItems = [];
   const location = firstText(user.location);
@@ -235,34 +266,50 @@ export function renderUserPage(page) {
       '" target="_blank" rel="nofollow noopener">' + escapeHtml(display) + "</a></li>"
     );
   }
-  const joined = formatMonthYear(user.joinedAt);
-  if (joined) metaItems.push("<li>" + CALENDAR_SVG + "加入于 " + escapeHtml(joined) + "</li>");
+  const joined = formatMonthYear(user.joinedAt, lang);
+  if (joined) {
+    metaItems.push("<li>" + CALENDAR_SVG + escapeHtml(t(lang, "user.joined", { date: joined })) + "</li>");
+  }
   const metaHtml = metaItems.length ? '<ul class="profile-meta">' + metaItems.join("") + "</ul>" : "";
 
-  const following = formatCount(user.following);
-  const followers = formatCount(user.followers);
+  const following = formatCount(user.following, lang);
+  const followers = formatCount(user.followers, lang);
   const statItems = [];
-  if (following !== null) statItems.push("<span><b>" + escapeHtml(following) + "</b> 关注</span>");
-  if (followers !== null) statItems.push("<span><b>" + escapeHtml(followers) + "</b> 粉丝</span>");
+  if (following !== null) {
+    statItems.push(
+      "<span><b>" + escapeHtml(following) + "</b> " + escapeHtml(t(lang, "user.following")) + "</span>"
+    );
+  }
+  if (followers !== null) {
+    statItems.push(
+      "<span><b>" + escapeHtml(followers) + "</b> " + escapeHtml(t(lang, "user.followers")) + "</span>"
+    );
+  }
   const statsHtml = statItems.length ? '<p class="profile-stats">' + statItems.join("") + "</p>" : "";
 
   const bioHtml = bio ? '<p class="profile-bio">' + linkify(bio) + "</p>" : "";
   const from = safeFrom(data.from);
   const tweetsHtml = tweets.length
-    ? renderTweetList(tweets, { variant: "list", from })
-    : renderEmpty("暂无帖子", "这个账号近期没有可显示的帖子。");
-  const tweetsCount = tweets.length ? '<span class="section-count">本页 ' + tweets.length + " 条</span>" : "";
+    ? renderTweetList(tweets, { variant: "list", from: from, lang: lang })
+    : renderEmpty(t(lang, "user.noTweets"), t(lang, "user.noTweetsHint"));
+  const tweetsCount = tweets.length
+    ? '<span class="section-count">' +
+      escapeHtml(t(lang, "user.onPage", { count: tweets.length })) + "</span>"
+    : "";
 
   const userCursor = firstText(data.cursor);
   const moreHref = userCursor && screenName
     ? userHref(screenName) + "?cursor=" + encodeURIComponent(userCursor)
     : "";
   const moreHtml = moreHref
-    ? '<div class="load-more"><a href="' + escapeAttr(moreHref) + '">加载更多' + ARROW_DOWN_SVG + "</a></div>"
+    ? '<div class="load-more"><a href="' + escapeAttr(moreHref) + '">' +
+      escapeHtml(t(lang, "common.loadMore")) + ARROW_DOWN_SVG + "</a></div>"
     : "";
 
+  const handle = screenName ? "@" + screenName : name;
+
   const body = `
-    ${backLink("/", "首页")}
+    ${backLink("/", t(lang, "nav.home"))}
     <section class="profile" aria-labelledby="profile-name">
       ${bannerHtml}
       <div class="profile-body">
@@ -275,7 +322,7 @@ export function renderUserPage(page) {
       </div>
     </section>
     <section aria-labelledby="user-tweets-heading">
-      <h2 class="section-head" id="user-tweets-heading">最近帖子${tweetsCount}</h2>
+      <h2 class="section-head" id="user-tweets-heading">${escapeHtml(t(lang, "user.recent"))}${tweetsCount}</h2>
       <div class="card">
         ${tweetsHtml}
       </div>
@@ -284,19 +331,25 @@ export function renderUserPage(page) {
   `;
 
   return renderLayout({
-    title: (screenName ? "@" + screenName : name) + " 的主页",
+    title: t(lang, "user.title", { handle: handle }),
     description: description,
     body: body,
+    lang: lang,
+    tr: tr,
   });
 }
 
 /* ============================== 搜索页 ============================== */
 /**
- * @param {{query: string, product: 'Latest'|'Top', tweets: object[], cursor: string|null}} page
+ * @param {{query: string, product: 'Latest'|'Top', tweets: object[], cursor: string|null,
+ *          notice?: string|object, noticeTone?: 'warning'|'info', from?: string,
+ *          lang?: 'zh'|'en', tr?: string}} page
  * @returns {string} HTML
  */
 export function renderSearchPage(page) {
   const data = page && typeof page === "object" ? page : {};
+  const lang = normalizeUiLang(data.lang);
+  const tr = normalizeTrLang(data.tr);
   const query = typeof data.query === "string" ? data.query : firstText(data.query);
   const product = String(data.product || "").toLowerCase() === "top" ? "Top" : "Latest";
   const tweets = (Array.isArray(data.tweets) ? data.tweets : []).filter(Boolean);
@@ -311,11 +364,11 @@ export function renderSearchPage(page) {
   const formHtml = `
     <form class="search-form" action="/search" method="get" role="search">
       ${SEARCH_SVG}
-      <label class="sr-only" for="q">搜索关键词</label>
+      <label class="sr-only" for="q">${escapeHtml(t(lang, "search.label"))}</label>
       <input class="input" id="q" name="q" type="search" value="${escapeAttr(query)}"
-        placeholder="搜索帖子、用户或关键词" autocomplete="off" spellcheck="false">
+        placeholder="${escapeAttr(t(lang, "search.placeholder"))}" autocomplete="off" spellcheck="false">
       <input type="hidden" name="f" value="${product.toLowerCase()}">
-      <button class="btn btn-primary" type="submit">搜索</button>
+      <button class="btn btn-primary" type="submit">${escapeHtml(t(lang, "search.button"))}</button>
     </form>
   `;
 
@@ -323,24 +376,24 @@ export function renderSearchPage(page) {
   if (!query) {
     mainHtml = `
       <div class="card">
-        ${renderEmpty("输入关键词开始搜索", "可以搜索关键词、@用户名，或带 # 的话题。")}
+        ${renderEmpty(t(lang, "search.emptyTitle"), t(lang, "search.emptyHint"))}
       </div>
     `;
   } else {
     const tabsHtml = `
-      <nav class="tabs" aria-label="搜索结果排序">
+      <nav class="tabs" aria-label="${escapeAttr(t(lang, "search.orderAria"))}">
         <a class="tab${activeLatest}" href="${escapeAttr(latestHref)}"${product === "Latest" ? ' aria-current="page"' : ""}>Latest</a>
         <a class="tab${activeTop}" href="${escapeAttr(topHref)}"${product === "Top" ? ' aria-current="page"' : ""}>Top</a>
       </nav>
     `;
-    const metaText = "关于 “" + query + "” 的 " + product + " 结果 · 本页 " + tweets.length + " 条";
+    const metaText = t(lang, "search.meta", { query: query, product: product, count: tweets.length });
     const listHtml = tweets.length
-      ? renderTweetList(tweets, { variant: "list", from: safeFrom(data.from) })
-      : renderEmpty("没有找到相关帖子", "换个关键词，或切换到 Top 试试。");
+      ? renderTweetList(tweets, { variant: "list", from: safeFrom(data.from), lang: lang })
+      : renderEmpty(t(lang, "search.noneTitle"), t(lang, "search.noneHint"));
     const loadMore = cursor
       ? `
         <div class="load-more">
-          <a href="${escapeAttr(searchHref(query, product, cursor))}">加载更多${ARROW_DOWN_SVG}</a>
+          <a href="${escapeAttr(searchHref(query, product, cursor))}">${escapeHtml(t(lang, "common.loadMore"))}${ARROW_DOWN_SVG}</a>
         </div>
       `
       : "";
@@ -355,61 +408,65 @@ export function renderSearchPage(page) {
   }
 
   const body = `
-    ${backLink("/", "首页")}
-    <h1 class="sr-only">搜索${query ? "：" + escapeHtml(query) : ""}</h1>
+    ${backLink("/", t(lang, "nav.home"))}
+    <h1 class="sr-only">${escapeHtml(query ? t(lang, "search.heading", { query: query }) : t(lang, "search.headingPlain"))}</h1>
     <div class="search-box">${formHtml}</div>
     ${noticeHtml}
     ${mainHtml}
   `;
 
   return renderLayout({
-    title: query ? "搜索 “" + query + "”" : "搜索",
+    title: query ? t(lang, "search.titleQuery", { query: query }) : t(lang, "search.title"),
     description: query
-      ? "在 X 上搜索 “" + query + "” 的 " + product + " 结果。"
-      : "输入关键词，通过 X Proxy 搜索 X（Twitter）上的帖子。",
+      ? t(lang, "search.descQuery", { query: query, product: product })
+      : t(lang, "search.desc"),
     nav: "search",
     body: body,
+    lang: lang,
+    tr: tr,
   });
 }
 
 /* ============================== 首页 ============================== */
-const HOME_SCRIPT = `
-<script>
-(function () {
-  var form = document.querySelector('[data-status-form]');
-  if (!form) return;
-  var input = form.querySelector('input[name="url"]');
-  var hint = form.querySelector('[data-status-hint]');
-  form.addEventListener('submit', function (event) {
-    var value = (input && input.value ? input.value : '').trim();
-    var match = value.match(/status(?:es)?[/]([0-9]{5,})/) || value.match(/^([0-9]{5,})$/);
-    event.preventDefault();
-    if (!match) {
-      if (input) {
-        input.setAttribute('aria-invalid', 'true');
-        input.focus();
-      }
-      if (hint) {
-        hint.textContent = '没识别到帖子 ID，请粘贴完整链接，例如 https://x.com/user/status/1234567890';
-      }
-      return;
-    }
-    window.location.assign('/status/' + match[1]);
-  });
-  if (input) {
-    input.addEventListener('input', function () {
-      input.removeAttribute('aria-invalid');
-    });
-  }
-})();
-</script>
-`;
+/** 翻译语言下拉项：zh / zh-TW / en / ja / ko，label 随界面语言切换。 */
+function trSelectOptions(lang, selected) {
+  return TR_LANGS.map(function (code) {
+    return (
+      '<option value="' + escapeAttr(code) + '"' +
+      (code === selected ? " selected" : "") + ">" +
+      escapeHtml(t(lang, "tr." + code)) + "</option>"
+    );
+  }).join("");
+}
 
-/** 首页：搜索框 + 帖子链接直达。 */
-export function renderHomePage() {
-  const topics = ["OpenAI", "设计", "开源", "摄影"];
+/** 界面语言下拉项：zh / en。 */
+function uiSelectOptions(lang, selected) {
+  return UI_LANGS.map(function (code) {
+    return (
+      '<option value="' + escapeAttr(code) + '"' +
+      (code === selected ? " selected" : "") + ">" +
+      escapeHtml(t(lang, "ui." + code)) + "</option>"
+    );
+  }).join("");
+}
+
+/**
+ * 首页：搜索框 + 帖子链接直达 + 设置卡片（界面语言 / 翻译语言）。
+ * @param {{lang?: 'zh'|'en', tr?: 'zh'|'zh-TW'|'en'|'ja'|'ko'}} [options] 零参 = 中文界面 + 翻译为中文
+ */
+export function renderHomePage(options) {
+  const opts = options && typeof options === "object" ? options : {};
+  const lang = normalizeUiLang(opts.lang);
+  const tr = normalizeTrLang(opts.tr);
+
+  const topics = lang === "en"
+    ? ["OpenAI", "Design", "Open source", "Photography"]
+    : ["OpenAI", "设计", "开源", "摄影"];
   const chips = topics.map(function (topic) {
-    return '<li><a class="chip" href="' + escapeAttr(searchHref(topic, "Latest")) + '">' + escapeHtml(topic) + "</a></li>";
+    return (
+      '<li><a class="chip" href="' + escapeAttr(searchHref(topic, "Latest")) + '">' +
+      escapeHtml(topic) + "</a></li>"
+    );
   }).join("");
 
   const body = `
@@ -417,48 +474,69 @@ export function renderHomePage() {
       <section class="hero">
         <p class="hero-eyebrow">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 1.75l2.7 7.05 7.55.27-5.94 4.63 2.09 7.27L12 16.6l-6.4 4.37 2.09-7.27L1.75 9.07l7.55-.27L12 1.75z"/></svg>
-          只读 · 无广告 · 服务端渲染
+          ${escapeHtml(t(lang, "home.eyebrow"))}
         </p>
-        <h1>在轻量界面里浏览 X</h1>
-        <p class="hero-lead">搜索关键词，或粘贴一条帖子链接直接打开。内容由 Cloudflare Workers 代理抓取，页面不加载任何外部脚本与字体。</p>
+        <h1>${escapeHtml(t(lang, "home.title"))}</h1>
+        <p class="hero-lead">${escapeHtml(t(lang, "home.lead"))}</p>
         <form class="search-form" action="/search" method="get" role="search">
           ${SEARCH_SVG}
-          <label class="sr-only" for="home-q">搜索关键词</label>
-          <input class="input" id="home-q" name="q" type="search" placeholder="搜索帖子、用户或关键词" autocomplete="off" required>
-          <button class="btn btn-primary" type="submit">搜索</button>
+          <label class="sr-only" for="home-q">${escapeHtml(t(lang, "search.label"))}</label>
+          <input class="input" id="home-q" name="q" type="search" placeholder="${escapeAttr(t(lang, "search.placeholder"))}" autocomplete="off" required>
+          <button class="btn btn-primary" type="submit">${escapeHtml(t(lang, "search.button"))}</button>
         </form>
         <form class="hero-form" action="/status" method="get" data-status-form>
           <div>
-            <label class="field-label" for="status-url">或者粘贴帖子链接 / 帖子 ID</label>
+            <label class="field-label" for="status-url">${escapeHtml(t(lang, "home.linkLabel"))}</label>
             <div class="form-row">
               <input class="input" id="status-url" name="url" type="text" inputmode="url"
                 placeholder="https://x.com/user/status/1234567890" autocomplete="off" spellcheck="false">
-              <button class="btn btn-ghost" type="submit">打开</button>
+              <button class="btn btn-ghost" type="submit">${escapeHtml(t(lang, "home.linkButton"))}</button>
             </div>
-            <p class="field-hint" data-status-hint>支持 x.com / twitter.com 链接，或纯数字 ID。</p>
+            <p class="field-hint" data-status-hint data-default="${escapeAttr(t(lang, "home.linkHint"))}">${escapeHtml(t(lang, "home.linkHint"))}</p>
           </div>
         </form>
       </section>
 
+      <section class="home-card" aria-labelledby="home-settings">
+        <h2 class="section-head" id="home-settings">${escapeHtml(t(lang, "home.settings"))}</h2>
+        <form class="settings-form" action="/settings" method="get">
+          <input type="hidden" name="back" value="/">
+          <div class="settings-grid">
+            <div class="settings-field">
+              <label class="field-label" for="set-ui">${escapeHtml(t(lang, "home.settingsUi"))}</label>
+              <select class="select" id="set-ui" name="ui">${uiSelectOptions(lang, lang)}</select>
+            </div>
+            <div class="settings-field">
+              <label class="field-label" for="set-tr">${escapeHtml(t(lang, "home.settingsTr"))}</label>
+              <select class="select" id="set-tr" name="tr">${trSelectOptions(lang, tr)}</select>
+            </div>
+          </div>
+          <div class="settings-actions">
+            <button class="btn btn-primary" type="submit">${escapeHtml(t(lang, "home.settingsSave"))}</button>
+          </div>
+          <p class="settings-hint">${escapeHtml(t(lang, "home.settingsHelp"))}<br>${escapeHtml(t(lang, "home.settingsHint"))}</p>
+        </form>
+      </section>
+
       <section class="home-card" aria-labelledby="home-try">
-        <h2 class="section-head" id="home-try">试试这些</h2>
+        <h2 class="section-head" id="home-try">${escapeHtml(t(lang, "home.try"))}</h2>
         <ul class="chips">${chips}</ul>
       </section>
 
       <section class="home-card" aria-labelledby="home-about">
-        <h2 class="section-head" id="home-about">关于这个代理</h2>
+        <h2 class="section-head" id="home-about">${escapeHtml(t(lang, "home.about"))}</h2>
         <ul class="home-points">
           <li class="home-point">
             <span class="home-point-icon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z"/></svg></span>
-            <span><b>只读浏览</b>不登录、不写入，也不回传你的账号信息。</span>
+            <span><b>${escapeHtml(t(lang, "home.point1.title"))}</b>${escapeHtml(t(lang, "home.point1.desc"))}</span>
           </li>
           <li class="home-point">
             <span class="home-point-icon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M18.36 5.64c-1.95-1.96-5.11-1.96-7.07 0L9.88 7.05 8.46 5.64l1.42-1.42c2.73-2.73 7.16-2.73 9.9 0 2.73 2.74 2.73 7.17 0 9.9l-1.42 1.42-1.41-1.42 1.41-1.41c1.96-1.96 1.96-5.12 0-7.07zM8.46 18.36c1.95 1.96 5.11 1.96 7.07 0l1.41-1.41 1.42 1.41-1.42 1.42c-2.73 2.73-7.16 2.73-9.9 0-2.73-2.74-2.73-7.17 0-9.9l1.42-1.42 1.41 1.42-1.41 1.41c-1.96 1.96-1.96 5.12 0 7.07zm1.41-6.36l5-5 1.41 1.41-5 5-1.41-1.41z"/></svg></span>
-            <span><b>链接直达</b>贴一条 x.com/status/… 即可打开详情、媒体与原帖回复。</span>
+            <span><b>${escapeHtml(t(lang, "home.point2.title"))}</b>${escapeHtml(t(lang, "home.point2.desc"))}</span>
           </li>
           <li class="home-point">
             <span class="home-point-icon"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3a9 9 0 1 0 9 9 9 9 0 0 0-9-9zm0 16a7 7 0 1 1 7-7 7 7 0 0 1-7 7zm1-11h-2v5l4.25 2.52 1-1.64-3.25-1.92V8z"/></svg></span>
-            <span><b>跟随系统深浅色</b>移动优先布局，图片懒加载，媒体走代理域名。</span>
+            <span><b>${escapeHtml(t(lang, "home.point3.title"))}</b>${escapeHtml(t(lang, "home.point3.desc"))}</span>
           </li>
         </ul>
       </section>
@@ -467,48 +545,41 @@ export function renderHomePage() {
 
   return renderLayout({
     title: "",
-    description: "通过 Cloudflare Workers 代理浏览 X（Twitter）帖子、用户主页与搜索结果：只读、轻量、服务端渲染。",
     nav: "home",
     body: body,
-    scripts: HOME_SCRIPT,
+    lang: lang,
+    tr: tr,
+    scripts: renderHomeScript(lang),
   });
 }
 
 /* ============================== 错误页 ============================== */
-const ERROR_TITLES = {
-  400: "请求有误",
-  401: "需要授权",
-  403: "无法访问",
-  404: "页面走丢了",
-  410: "内容不可用",
-  429: "请求过于频繁",
-  500: "服务暂时不可用",
-  502: "上游响应异常",
-  503: "服务暂时不可用",
-  504: "上游超时",
-};
+const ERROR_CODES = [400, 401, 403, 404, 410, 429, 500, 502, 503, 504];
 
 /**
  * @param {number|string} status HTTP 状态码
- * @param {string} message 面向用户的说明
+ * @param {string} message 面向用户的说明（由调用方传入，页面原样转义；不随 lang 自动翻译）
  * @param {string} [extraHtml] 额外的、已确认安全的 HTML 片段
+ * @param {'zh'|'en'} [lang] 界面语言（默认 zh）
  */
-export function renderErrorPage(status, message, extraHtml = "") {
+export function renderErrorPage(status, message, extraHtml = "", lang = "zh") {
+  const l = normalizeUiLang(lang);
   const numeric = Number(status);
-  const code = Number.isFinite(numeric) && numeric > 0 ? String(numeric) : "错误";
-  const heading = ERROR_TITLES[numeric] || "出现了一点问题";
-  const detail = message || "请稍后重试。";
+  const known = Number.isFinite(numeric) && ERROR_CODES.indexOf(numeric) !== -1;
+  const code = Number.isFinite(numeric) && numeric > 0 ? String(numeric) : t(l, "error.code");
+  const heading = known ? t(l, "error.title." + numeric) : t(l, "error.generic");
+  const detail = message || t(l, "error.fallback");
   const extra = extraHtml ? '<div class="error-extra">' + extraHtml + "</div>" : "";
 
   const body = `
     <div class="error-page">
-      <p class="error-code" aria-hidden="true">${code}</p>
+      <p class="error-code" aria-hidden="true">${escapeHtml(code)}</p>
       <h1 class="error-title">${escapeHtml(heading)}</h1>
       <p class="error-message">${escapeHtml(detail)}</p>
       ${extra}
       <div class="error-actions">
-        <a class="btn btn-primary" href="/">返回首页</a>
-        <a class="btn btn-ghost" href="/search">去搜索</a>
+        <a class="btn btn-primary" href="/">${escapeHtml(t(l, "error.home"))}</a>
+        <a class="btn btn-ghost" href="/search">${escapeHtml(t(l, "error.search"))}</a>
       </div>
     </div>
   `;
@@ -517,6 +588,7 @@ export function renderErrorPage(status, message, extraHtml = "") {
     title: code + " " + heading,
     description: detail,
     body: body,
+    lang: l,
   });
 }
 
@@ -527,5 +599,6 @@ export const pages = {
   renderSearchPage,
   renderHomePage,
   renderErrorPage,
+  renderDocsPage,
   renderLayout,
 };
