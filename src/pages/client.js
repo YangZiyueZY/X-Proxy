@@ -291,6 +291,11 @@ export function renderTranslateScript(lang) {
       var id = el.getAttribute("data-tweet-id") || "";
       var text = el.textContent || "";
       if (!id || !text.trim()) continue;
+      /* 纯链接/纯表情/纯标点的帖子没有翻译价值，跳过（避免出现无意义的「显示原文」） */
+      var bare = text
+        .replace(/https?:\\/\\/\\S+/g, "")
+        .replace(/[\\s\\x21-\\x2f\\x3a-\\x40\\x5b-\\x60\\x7b-\\x7e]+/g, "");
+      if (!bare) continue;
       var from = normTag(el.getAttribute("data-lang") || "");
       if (from && from === normTag(TR)) continue; /* 已经是目标语言，不翻译 */
       var item = {
