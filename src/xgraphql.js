@@ -461,11 +461,11 @@ export function readTimeline(tl, extra = {}) {
 }
 
 /* ------------------------------------------------------------------ *
- * 回复（TweetDetail）
+ * 会话 / 帖子详情（TweetDetail / TweetResultByRestId）
  * ------------------------------------------------------------------ */
 
-/** 帖子回复的一页：无 cursor 时取第一页，有 cursor 时翻页 */
-export async function fetchTweetReplies(ctx, tweetId, cursor) {
+/** 通过 TweetDetail 取一页会话：返回焦点推文（可能为 null）、回复与游标 */
+export async function fetchTweetConversation(ctx, tweetId, cursor) {
   const variables = {
     focalTweetId: String(tweetId),
     with_rux_injections: false,
@@ -488,10 +488,61 @@ export async function fetchTweetReplies(ctx, tweetId, cursor) {
   });
   const data = (json && json.data) || {};
   const conv = data.threaded_conversation_with_injections_v2;
-  // 翻页页可能没有焦点推文，不能用 parseStatusData 的 focal 兜底（会把唯一一条回复当成焦点滤掉）
   const all = collectConversationTweets(conv);
+  const tweet = all.find((t) => t.id === String(tweetId)) || null;
   const replies = all.filter((t) => t.id !== String(tweetId));
-  return { replies, cursor: conversationCursor(conv) };
+  return { tweet, replies, cursor: conversationCursor(conv) };
+}
+
+/** 帖子回复的一页：无 cursor 时取第一页，有 cursor 时翻页 */
+export async function fetchTweetReplies(ctx, tweetId, cursor) {
+  const page = await fetchTweetConversation(ctx, tweetId, cursor);
+  return { replies: page.replies, cursor: page.cursor };
+}
+
+/**
+ * 帖子详情（GraphQL 兜底）：SSR 页面解析失败、syndication 返回 403 时使用。
+ * 优先 TweetDetail（含焦点推文与回复）；会话里没有焦点推文时再试 TweetResultByRestId。
+ */
+export async function fetchTweetDetailViaGraphQL(ctx, tweetId) {
+  const id = String(tweetId);
+  const failures = [];
+  try {
+    const page = await fetchTweetConversation(ctx, id, null);
+    if (page.tweet) return page;
+    failures.push('TweetDetail: 未返回焦点推文');
+  } catch (err) {
+    failures.push('TweetDetail: ' + (err && err.message ? err.message : String(err)));
+  }
+  try {
+    const json = await graphql(ctx, 'TweetResultByRestId', {
+      tweetId: id,
+      withArticleRichContentState: false,
+      withArticlePlainText: false,
+      withGrokAnalyze: false,
+      withDisallowedReplyControls: false,
+    }, {
+      fieldToggles: {
+        withArticleRichContentState: false,
+        withArticlePlainText: false,
+        withArticleSummaryText: true,
+        withArticleVoiceOver: true,
+        withGrokAnalyze: false,
+        withDisallowedReplyControls: false,
+      },
+    });
+    const data = (json && json.data) || {};
+    const raw =
+      (data.tweetResult && data.tweetResult.result) ||
+      (data.tweet_result_by_rest_id && data.tweet_result_by_rest_id.result) ||
+      null;
+    const tweet = raw ? normalizeTweet(raw) : null;
+    if (tweet && tweet.id) return { tweet, replies: [], cursor: null };
+    failures.push('TweetResultByRestId: 未返回推文');
+  } catch (err) {
+    failures.push('TweetResultByRestId: ' + (err && err.message ? err.message : String(err)));
+  }
+  throw new XError('GraphQL 帖子详情失败（' + failures.join('；') + '）', 502, 'all_channel_failed');
 }
 
 /* ------------------------------------------------------------------ *

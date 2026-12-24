@@ -302,30 +302,56 @@ export async function getTweet(ctx, tweetId, opts = {}) {
     errors.push('syndication: ' + err.message);
   }
 
+  // 2026-12 起 X 的帖子页 SSR 常解析失败、syndication 返回 403；用登录态 GraphQL 兜底（也用于补视频直链）
+  try {
+    const detail = await loadTweetDetailViaGraphQL(ctx, tweetId);
+    const tweet = await fillVideoVariants(ctx, detail.tweet);
+    return {
+      tweet,
+      replies: opts.replies === false ? [] : detail.replies || [],
+      repliesCursor: detail.cursor || null,
+      source: 'graphql',
+    };
+  } catch (err) {
+    errors.push('graphql: ' + (err && err.message ? err.message : String(err)));
+  }
+
   throw new XError('获取推文失败（' + errors.join('；') + '）', 502, 'all_channel_failed');
+}
+
+/** 延迟加载 xgraphql，避免与 xgraphql 的静态导入形成循环依赖 */
+async function loadTweetDetailViaGraphQL(ctx, tweetId) {
+  const { fetchTweetDetailViaGraphQL } = await import('./xgraphql.js');
+  return fetchTweetDetailViaGraphQL(ctx, tweetId);
 }
 
 /**
  * 帖子详情页的 SSR 数据里，视频只有缩略图、没有 mp4 变体。
- * 用 syndication 把视频直链补上（列表页的 SSR 自带 video_info，不走这里）。
+ * 优先 syndication 补视频直链；X 对 syndication 返回 403 时改用 GraphQL 详情。
  */
 export async function fillVideoVariants(ctx, tweet) {
   const media = (tweet && tweet.media) || [];
   if (!media.some((m) => m && m.needsVariants)) return tweet;
+  let source = null;
   try {
-    const syn = await fetchSyndicationTweet(ctx, tweet.id);
-    const videos = (syn.media || []).filter((m) => m.type !== 'photo' && m.src);
-    if (!videos.length) return tweet;
-    let vi = 0;
-    const merged = media.map((m) => {
-      if (!m.needsVariants) return m;
-      const replacement = videos[vi++];
-      return replacement ? { ...replacement, width: m.width || replacement.width, height: m.height || replacement.height } : m;
-    });
-    return { ...tweet, media: merged };
+    source = await fetchSyndicationTweet(ctx, tweet.id);
   } catch {
-    return tweet;
+    try {
+      const detail = await loadTweetDetailViaGraphQL(ctx, tweet.id);
+      source = detail.tweet;
+    } catch {
+      return tweet;
+    }
   }
+  const videos = ((source && source.media) || []).filter((m) => m.type !== 'photo' && m.src);
+  if (!videos.length) return tweet;
+  let vi = 0;
+  const merged = media.map((m) => {
+    if (!m.needsVariants) return m;
+    const replacement = videos[vi++];
+    return replacement ? { ...replacement, width: m.width || replacement.width, height: m.height || replacement.height } : m;
+  });
+  return { ...tweet, media: merged };
 }
 
 /** SSR 页面通常已含回复；若为空且有 Cookie，则用 GraphQL TweetDetail 补 */
