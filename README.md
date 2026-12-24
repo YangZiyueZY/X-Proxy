@@ -67,9 +67,10 @@ headers  : authorization Bearer + cookie(auth_token/ct0/twid/...) + x-csrf-token
 2. **syndication（兜底）** — `cdn.syndication.twimg.com/tweet-result?id=&token=`，token 由推文 ID 计算
    `((id/1e15)*PI).toString(36)` 去掉 0 和小数点；SSR 被 Cloudflare 拦或结构变动时用。
 3. **og:`<meta>` 兜底** — 最后仍能拿到标题、正文、封面图。
-4. **GraphQL（可选，搜索用）** — `x.com/i/api/graphql/<queryId>/<Op>`；queryId 在运行时从
+4. **GraphQL** — `x.com/i/api/graphql/<queryId>/<Op>`；queryId 在运行时从
    旧版 responsive-web bundle（`https://x.com/i/embed` 页面引用的 `main.<hash>.js`）里自动发现并缓存 1 小时，
-   失败时回退到内置常数。
+   失败时回退到内置常数。搜索使用 GraphQL；**2026-12-24 起帖子详情在 SSR 解析失败、syndication 返回 403 时，
+   也用登录态 GraphQL 兜底：优先 `TweetDetail`（焦点推文 + 回复），会话无焦点推文时再试 `TweetResultByRestId`**。
 
 ---
 
@@ -165,8 +166,8 @@ npx wrangler secret put UPSTREAM_RELAY    # 例如 https://relay.example.com/fet
 页脚「加载更多回复」用 `ShowMoreThreads` 游标继续翻（`/status/:id?r=…`，API 为 `/api/tweet/:id/replies`）。
 
 分页：X 端单页固定 20 条（`count` 传更大无效），搜索默认合并 2 页约 40 条并保留 `cursor` 继续翻；
-用户主页走 `UserOriginalsTimeline` 每页 20 条 + 「加载更多」。视频在帖子页由 `syndication` 补全 mp4 直链
-（详情页的 SSR 只有缩略图），`/media` 透传 `Range`，播放器带原生 controls。
+用户主页走 `UserOriginalsTimeline` 每页 20 条 + 「加载更多」。视频直链优先由 `syndication` 补全；
+syndication 返回 403 时改用 GraphQL 详情补（2026-12-24 起），`/media` 透传 `Range`，播放器带原生 controls。
 
 前端：列表/搜索结果整卡可点（内部 @、#、媒体链接仍各自可点）、720px / 420px 两级响应式断点、
 触屏与安全区适配、视频用内联 `<video controls playsinline poster>`（配合 `/media` 的 Range 可拖动进度条）。
