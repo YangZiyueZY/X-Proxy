@@ -130,13 +130,14 @@ button{font:inherit}
 .home-point-icon svg{width:15px;height:15px;fill:currentColor}
 /* ---------- home settings ---------- */
 .settings-form{display:block}
-.settings-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.settings-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .settings-field{min-width:0}
 .select{width:100%;height:46px;padding:0 12px;border-radius:12px;border:1px solid var(--border-strong);background:var(--surface);color:var(--fg);font-family:inherit;font-size:14.5px;cursor:pointer;transition:border-color .16s,box-shadow .16s}
 .select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .settings-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-top:14px}
 .settings-actions .btn{height:42px}
 .settings-hint{margin:10px 0 0;font-size:12px;line-height:1.55;color:var(--fg-faint)}
+@media (max-width:720px){.settings-grid{grid-template-columns:1fr 1fr}}
 @media (max-width:420px){.settings-grid{grid-template-columns:1fr}}
 
 /* ---------- tweet card ---------- */
@@ -211,16 +212,18 @@ video.media--single,.media--single video{display:block;width:100%;height:auto;as
 .quoted-text a{color:var(--accent)}
 .tweet-quoted .media{margin-top:10px}
 .tweet-quoted .media--single img{max-height:300px}
-/* sensitive */
-.tweet.sensitive .tweet-text,.tweet.sensitive .media,.tweet.sensitive .tweet-quoted{filter:blur(14px);pointer-events:none;user-select:none;transition:filter .2s}
-.tweet.sensitive .media{filter:blur(20px)}
-.tweet.sensitive.revealed .tweet-text,.tweet.sensitive.revealed .media,.tweet.sensitive.revealed .tweet-quoted{filter:none;pointer-events:auto;user-select:auto}
+/* sensitive content filtering */
 .tweet-content{position:relative}
-.sensitive-mask{position:absolute;inset:0;z-index:2;display:grid;place-items:center;padding:12px}
-.sensitive-mask-inner{display:flex;align-items:center;gap:10px;padding:8px 10px 8px 16px;border-radius:999px;background:var(--surface);border:1px solid var(--border-strong);color:var(--fg);font-size:12.5px;letter-spacing:.02em;white-space:nowrap}
-.reveal-btn{display:inline-flex;align-items:center;justify-content:center;height:30px;padding:0 16px;border-radius:999px;border:0;background:var(--fg);color:var(--bg);font-size:12.5px;font-weight:650;cursor:pointer}
-.reveal-btn:hover{background:var(--accent);color:#fff}
-.tweet.sensitive.revealed .sensitive-mask{display:none}
+.sensitive-badge{display:inline-flex;align-items:center;height:20px;padding:0 7px;border-radius:999px;border:1px solid rgba(255,173,31,.42);background:rgba(255,173,31,.12);color:#8a5a00;font-size:11px;font-weight:600;letter-spacing:.02em;white-space:nowrap}
+@media (prefers-color-scheme:dark){.sensitive-badge{border-color:rgba(255,173,31,.38);background:rgba(255,173,31,.14);color:#ffcf70}}
+.sensitive-filter{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:14px;border:1px dashed var(--border-strong);border-radius:12px;background:var(--surface-2)}
+.sensitive-filter-title{margin:0;font-size:14px;font-weight:650;color:var(--fg);letter-spacing:-.01em}
+.sensitive-filter-desc{margin:0;font-size:13px;line-height:1.55;color:var(--fg-muted)}
+.sensitive-filter-link{font-size:13px}
+.sensitive-filter-link.btn{height:36px;padding:0 14px}
+.tweet-quoted--filtered{display:flex;flex-direction:column;align-items:flex-start;gap:8px;padding:11px;border:1px dashed var(--border-strong);border-radius:10px;background:var(--surface-2)}
+.tweet-quoted--filtered .sensitive-filter-link{color:var(--accent);font-weight:600;text-decoration:none}
+.tweet-quoted--filtered .sensitive-filter-link:hover{text-decoration:underline}
 /* ---------- 译文 meta（由内联脚本插入） ---------- */
 .tweet-tr-meta{position:relative;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-top:7px;font-size:12.5px;line-height:1.5;color:var(--fg-faint)}
 .tweet-tr-meta .tweet-tr-sep{color:var(--fg-faint)}
@@ -287,7 +290,7 @@ video.media--single,.media--single video{display:block;width:100%;height:auto;as
 /* ---------- 卡片整卡可点（list / reply） ---------- */
 .tweet a.tweet-hit{position:absolute;inset:0;z-index:1;display:block;border-radius:inherit}
 .tweet a.tweet-hit:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
-.tweet a:not(.tweet-hit),.tweet button,.tweet video,.tweet .media,.tweet .tweet-stats,.tweet .sensitive-mask{position:relative;z-index:2}
+.tweet a:not(.tweet-hit),.tweet button,.tweet video,.tweet .media,.tweet .tweet-stats{position:relative;z-index:2}
 .tweet--list:hover,.tweet--reply:hover{background:var(--surface-2)}
 .tweet-hit{text-decoration:none}
 .stat-link{color:inherit}
@@ -354,7 +357,7 @@ video.media--single,.media--single video{display:block;width:100%;height:auto;as
 /* ---------- misc ---------- */
 @media (min-width:720px){.site-main{padding:26px 0 76px}.header-inner{padding:0 2px}.footer-inner{padding:20px 2px 44px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
-@media print{.site-header,.site-footer,.site-nav,.back-link,.search-box,.load-more,.sensitive-mask{display:none}.site-main{max-width:none;padding:0}body{background:#fff;color:#000}}`;
+@media print{.site-header,.site-footer,.site-nav,.back-link,.search-box,.load-more{display:none}.site-main{max-width:none;padding:0}body{background:#fff;color:#000}}`;
 
 /* ============================== 转义 ============================== */
 /** 把任意值转成安全的 HTML 文本。 */
@@ -549,16 +552,6 @@ const BACK_SCRIPT =
   "}catch(e){}" +
   "});})();</script>";
 
-const REVEAL_SCRIPT =
-  "<script>(function(){document.addEventListener('click',function(event){" +
-  "var btn=event.target.closest('[data-reveal]');" +
-  "if(!btn)return;" +
-  "var card=btn.closest('.sensitive');" +
-  "if(card){card.classList.add('revealed');}" +
-  "btn.setAttribute('aria-expanded','true');" +
-  "btn.remove();" +
-  "});})();</script>";
-
 /* ============================== 页面外壳 ============================== */
 /**
  * 渲染完整 HTML 文档。
@@ -608,7 +601,6 @@ export function renderLayout(options = {}) {
 ${CSS_TOKENS}
 ${CSS}
 </style>
-<noscript><style>.tweet.sensitive .tweet-text,.tweet.sensitive .media,.tweet.sensitive .tweet-quoted{filter:none;pointer-events:auto}.sensitive-mask{display:none}</style></noscript>
 ${options.head || ""}
 ${i18nConfigScript(lang, tr)}
 </head>
@@ -636,7 +628,6 @@ ${body}
     <p><a href="/">${escapeHtml(t(lang, "nav.home"))}</a> · <a href="/search">${escapeHtml(t(lang, "nav.search"))}</a> · <a href="/docs">${escapeHtml(t(lang, "nav.apiDocs"))}</a> · <a href="/health">${escapeHtml(t(lang, "nav.status"))}</a></p>
   </div>
 </footer>
-${REVEAL_SCRIPT}
 ${BACK_SCRIPT}
 ${translateScript}
 ${options.scripts || ""}

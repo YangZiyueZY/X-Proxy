@@ -23,6 +23,7 @@ import { linkify, renderTweet, renderTweetList, verifiedBadge } from "./tweet.js
 import { TR_LANGS, UI_LANGS, normalizeTrLang, normalizeUiLang, t } from "./i18n.js";
 import { renderHomeScript } from "./client.js";
 import { renderDocsPage } from "./docs.js";
+import { filterTweets } from "../sensitive.js";
 
 export { renderLayout } from "./layout.js";
 export { renderTweet, renderTweetList, renderMedia, renderQuoted, renderAvatar } from "./tweet.js";
@@ -140,6 +141,32 @@ function safeFrom(value) {
   return v.startsWith("/") && !v.startsWith("//") ? v : "";
 }
 
+/** `/settings` 快捷链接：保留当前界面/翻译语言，写入选中的敏感内容模式后回到当前页。 */
+function sensitiveSettingsHref(back, mode, lang, tr) {
+  const params = new URLSearchParams();
+  params.set("ui", normalizeUiLang(lang));
+  params.set("tr", normalizeTrLang(tr));
+  params.set("sensitive", mode === "show" ? "show" : "hide");
+  params.set("back", safeFrom(back) || "/");
+  return "/settings?" + params.toString();
+}
+
+function hiddenSensitiveNotice(count, lang, href) {
+  if (!count) return "";
+  return renderNotice(
+    {
+      html:
+        "<p>" + escapeHtml(t(lang, "sensitive.hiddenNotice", { count: count })) +
+        (href
+          ? ' <a href="' + escapeAttr(href) + '">' +
+            escapeHtml(t(lang, "sensitive.showAll")) + "</a>"
+          : "") +
+        "</p>",
+    },
+    "info"
+  );
+}
+
 /** 根据来源生成返回链接（已本地化的标题 + 目标） */
 function backTarget(from, lang) {
   if (!from) return { href: "/", label: t(lang, "nav.home"), withBack: false };
@@ -159,6 +186,7 @@ export function renderStatusPage(page) {
   const data = page && typeof page === "object" ? page : {};
   const lang = normalizeUiLang(data.lang);
   const tr = normalizeTrLang(data.tr);
+  const showSensitive = data.showSensitive === true;
   const tweet = data.tweet && typeof data.tweet === "object" ? data.tweet : null;
   if (!tweet) {
     return renderErrorPage(
@@ -170,14 +198,19 @@ export function renderStatusPage(page) {
   }
   const replies = (Array.isArray(data.replies) ? data.replies : []).filter(Boolean);
   const from = safeFrom(data.from);
+  const selfPath = safeFrom(data.selfPath) || (tweet.id ? "/status/" + tweet.id : "/");
+  const showSensitiveHref = sensitiveSettingsHref(selfPath, "show", lang, tr);
+  const filteredReplies = filterTweets(replies, showSensitive);
   const back = backTarget(from, lang);
   const author = tweet.author && typeof tweet.author === "object" ? tweet.author : {};
   const authorName = firstText(author.name, author.screenName, t(lang, "common.unknownUser"));
-  const description =
-    snippet(tweet.text) ||
+  const focalHidden = tweet.sensitive === true && !showSensitive;
+  const description = focalHidden
+    ? t(lang, "sensitive.filteredDesc")
+    : snippet(tweet.text) ||
     t(lang, "status.from", { name: firstText(author.screenName, t(lang, "common.unknownUser")) });
-  const countHtml = replies.length
-    ? '<span class="section-count">' + replies.length + "</span>"
+  const countHtml = filteredReplies.tweets.length
+    ? '<span class="section-count">' + filteredReplies.tweets.length + "</span>"
     : "";
   const selfHref = "/status/" + (tweet.id || "");
   const repliesCursor = typeof data.repliesCursor === "string" ? data.repliesCursor : "";
@@ -186,21 +219,23 @@ export function renderStatusPage(page) {
       "?r=" + encodeURIComponent(repliesCursor) + '">' +
       escapeHtml(t(lang, "status.loadMoreReplies")) + ARROW_DOWN_SVG + "</a></div>"
     : "";
-  const repliesHtml = replies.length
-    ? renderTweetList(replies, { variant: "reply", from: selfHref, lang: lang })
-    : renderEmpty(t(lang, "status.noReplies"), t(lang, "status.noRepliesHint"));
+  const repliesHtml = filteredReplies.tweets.length
+    ? renderTweetList(filteredReplies.tweets, { variant: "reply", from: selfHref, lang: lang, showSensitive: showSensitive })
+    : replies.length
+      ? ""
+      : renderEmpty(t(lang, "status.noReplies"), t(lang, "status.noRepliesHint"));
+  const hiddenRepliesNotice = hiddenSensitiveNotice(filteredReplies.hidden, lang, showSensitiveHref);
 
   const body = `
     ${backLink(back.href, back.label, back.withBack)}
     <h1 class="sr-only">${escapeHtml(t(lang, "status.heading", { name: authorName }))}</h1>
     <div class="card">
-      ${renderTweet(tweet, { variant: "detail", lang: lang })}
+      ${renderTweet(tweet, { variant: "detail", lang: lang, showSensitive: showSensitive, settingsHref: showSensitiveHref })}
     </div>
     <section aria-labelledby="replies-heading">
       <h2 class="section-head" id="replies-heading">${escapeHtml(t(lang, "status.replies"))}${countHtml}</h2>
-      <div class="card">
-        ${repliesHtml}
-      </div>
+      ${hiddenRepliesNotice}
+      ${repliesHtml || !replies.length ? `<div class="card">${repliesHtml}</div>` : ""}
       ${moreRepliesHtml}
     </section>
   `;
@@ -224,6 +259,7 @@ export function renderUserPage(page) {
   const data = page && typeof page === "object" ? page : {};
   const lang = normalizeUiLang(data.lang);
   const tr = normalizeTrLang(data.tr);
+  const showSensitive = data.showSensitive === true;
   const user = data.user && typeof data.user === "object" ? data.user : null;
   if (!user) {
     return renderErrorPage(
@@ -233,7 +269,9 @@ export function renderUserPage(page) {
       lang
     );
   }
-  const tweets = (Array.isArray(data.tweets) ? data.tweets : []).filter(Boolean);
+  const rawTweets = (Array.isArray(data.tweets) ? data.tweets : []).filter(Boolean);
+  const filtered = filterTweets(rawTweets, showSensitive);
+  const tweets = filtered.tweets;
   const name = firstText(user.name, user.screenName, t(lang, "common.unknownUser"));
   const screenName = firstText(user.screenName);
   const bio = firstText(user.bio);
@@ -289,9 +327,14 @@ export function renderUserPage(page) {
 
   const bioHtml = bio ? '<p class="profile-bio">' + linkify(bio) + "</p>" : "";
   const from = safeFrom(data.from);
+  const selfPath = safeFrom(data.selfPath) || userHref(screenName);
+  const showSensitiveHref = sensitiveSettingsHref(selfPath, "show", lang, tr);
+  const hiddenNotice = hiddenSensitiveNotice(filtered.hidden, lang, showSensitiveHref);
   const tweetsHtml = tweets.length
-    ? renderTweetList(tweets, { variant: "list", from: from, lang: lang })
-    : renderEmpty(t(lang, "user.noTweets"), t(lang, "user.noTweetsHint"));
+    ? renderTweetList(tweets, { variant: "list", from: from, lang: lang, showSensitive: showSensitive })
+    : rawTweets.length
+      ? ""
+      : renderEmpty(t(lang, "user.noTweets"), t(lang, "user.noTweetsHint"));
   const tweetsCount = tweets.length
     ? '<span class="section-count">' +
       escapeHtml(t(lang, "user.onPage", { count: tweets.length })) + "</span>"
@@ -323,9 +366,8 @@ export function renderUserPage(page) {
     </section>
     <section aria-labelledby="user-tweets-heading">
       <h2 class="section-head" id="user-tweets-heading">${escapeHtml(t(lang, "user.recent"))}${tweetsCount}</h2>
-      <div class="card">
-        ${tweetsHtml}
-      </div>
+      ${hiddenNotice}
+      ${tweetsHtml || !rawTweets.length ? `<div class="card">${tweetsHtml}</div>` : ""}
       ${moreHtml}
     </section>
   `;
@@ -350,11 +392,17 @@ export function renderSearchPage(page) {
   const data = page && typeof page === "object" ? page : {};
   const lang = normalizeUiLang(data.lang);
   const tr = normalizeTrLang(data.tr);
+  const showSensitive = data.showSensitive === true;
   const query = typeof data.query === "string" ? data.query : firstText(data.query);
   const product = String(data.product || "").toLowerCase() === "top" ? "Top" : "Latest";
-  const tweets = (Array.isArray(data.tweets) ? data.tweets : []).filter(Boolean);
+  const rawTweets = (Array.isArray(data.tweets) ? data.tweets : []).filter(Boolean);
+  const filtered = filterTweets(rawTweets, showSensitive);
+  const tweets = filtered.tweets;
   const cursor = firstText(data.cursor);
   const noticeHtml = renderNotice(data.notice, data.noticeTone);
+  const selfPath = safeFrom(data.selfPath) || "/search" + (query ? "?q=" + encodeURIComponent(query) : "");
+  const showSensitiveHref = sensitiveSettingsHref(selfPath, "show", lang, tr);
+  const hiddenNotice = hiddenSensitiveNotice(filtered.hidden, lang, showSensitiveHref);
 
   const latestHref = searchHref(query, "Latest");
   const topHref = searchHref(query, "Top");
@@ -388,8 +436,10 @@ export function renderSearchPage(page) {
     `;
     const metaText = t(lang, "search.meta", { query: query, product: product, count: tweets.length });
     const listHtml = tweets.length
-      ? renderTweetList(tweets, { variant: "list", from: safeFrom(data.from), lang: lang })
-      : renderEmpty(t(lang, "search.noneTitle"), t(lang, "search.noneHint"));
+      ? renderTweetList(tweets, { variant: "list", from: safeFrom(data.from), lang: lang, showSensitive: showSensitive })
+      : rawTweets.length
+        ? ""
+        : renderEmpty(t(lang, "search.noneTitle"), t(lang, "search.noneHint"));
     const loadMore = cursor
       ? `
         <div class="load-more">
@@ -400,9 +450,8 @@ export function renderSearchPage(page) {
     mainHtml = `
       ${tabsHtml}
       <p class="result-meta">${escapeHtml(metaText)}</p>
-      <div class="card">
-        ${listHtml}
-      </div>
+      ${hiddenNotice}
+      ${listHtml || !rawTweets.length ? `<div class="card">${listHtml}</div>` : ""}
       ${loadMore}
     `;
   }
@@ -439,6 +488,19 @@ function trSelectOptions(lang, selected) {
   }).join("");
 }
 
+/** 敏感内容下拉项：hide（默认，隐藏）/ show（显示）。 */
+function sensitiveSelectOptions(lang, selected) {
+  const labels = { hide: "sensitive.modeHide", show: "sensitive.modeShow" };
+  return ["hide", "show"]
+    .map(function (code) {
+      return (
+        '<option value="' + code + '"' + (code === selected ? " selected" : "") + ">" +
+        escapeHtml(t(lang, labels[code])) + "</option>"
+      );
+    })
+    .join("");
+}
+
 /** 界面语言下拉项：zh / en。 */
 function uiSelectOptions(lang, selected) {
   return UI_LANGS.map(function (code) {
@@ -458,6 +520,7 @@ export function renderHomePage(options) {
   const opts = options && typeof options === "object" ? options : {};
   const lang = normalizeUiLang(opts.lang);
   const tr = normalizeTrLang(opts.tr);
+  const sensitive = opts.sensitive === "show" ? "show" : "hide";
 
   const topics = lang === "en"
     ? ["OpenAI", "Design", "Open source", "Photography"]
@@ -510,11 +573,15 @@ export function renderHomePage(options) {
               <label class="field-label" for="set-tr">${escapeHtml(t(lang, "home.settingsTr"))}</label>
               <select class="select" id="set-tr" name="tr">${trSelectOptions(lang, tr)}</select>
             </div>
+            <div class="settings-field">
+              <label class="field-label" for="set-sensitive">${escapeHtml(t(lang, "home.settingsSensitive"))}</label>
+              <select class="select" id="set-sensitive" name="sensitive">${sensitiveSelectOptions(lang, sensitive)}</select>
+            </div>
           </div>
           <div class="settings-actions">
             <button class="btn btn-primary" type="submit">${escapeHtml(t(lang, "home.settingsSave"))}</button>
           </div>
-          <p class="settings-hint">${escapeHtml(t(lang, "home.settingsHelp"))}<br>${escapeHtml(t(lang, "home.settingsHint"))}</p>
+          <p class="settings-hint">${escapeHtml(t(lang, "home.settingsHelp"))}<br>${escapeHtml(t(lang, "home.settingsSensitiveHelp"))}<br>${escapeHtml(t(lang, "home.settingsHint"))}</p>
         </form>
       </section>
 

@@ -29,6 +29,7 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const PORT = Number(process.env.TEST_PORT || 8899);
 const BASE = `http://127.0.0.1:${PORT}`;
 const STATUS_ID = process.env.X_PROXY_TEST_STATUS_ID || '2124455279358247136';
+const SENSITIVE_ID = process.env.X_PROXY_TEST_SENSITIVE_ID || '2133774257616265673';
 const MEDIA_PATH =
   process.env.X_PROXY_TEST_MEDIA ||
   '/media/pbs.twimg.com/media/HXuUxrmakAAW0PQ?format=jpg&name=large';
@@ -281,6 +282,7 @@ test('首页 HTML 含搜索框等关键元素', async (t) => {
   const { res, body } = await fetchLocal('/');
   assertStatus(res, body, 200, '首页 GET /');
   assert.match(res.headers.get('content-type') || '', /text\/html/i, '首页 content-type 应为 text/html');
+  assert.match(res.headers.get('vary') || '', /Cookie/i, '首页应带 Vary: Cookie（界面/敏感偏好影响 HTML）');
   assert.ok(body.length > 500, `首页 HTML 过短：${body.length} 字节`);
   assert.match(body, /<html/i, '首页应包含 <html');
   assert.match(body, /viewport/i, '首页应包含 viewport meta（移动优先）');
@@ -383,8 +385,10 @@ test('/settings：302 回站内 back，并种下 xp_ui / xp_tr Cookie', async (t
   const rawList = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
   assert.ok(cookies.xp_ui, `应设置 xp_ui Cookie，实际：${rawList.join(' | ')}`);
   assert.ok(cookies.xp_tr, `应设置 xp_tr Cookie，实际：${rawList.join(' | ')}`);
+  assert.ok(cookies.xp_sensitive, `应设置 xp_sensitive Cookie，实际：${rawList.join(' | ')}`);
   assert.equal(cookies.xp_ui.value, 'en', 'xp_ui 应为 en');
   assert.equal(cookies.xp_tr.value, 'zh-TW', 'xp_tr 应为 zh-TW');
+  assert.equal(cookies.xp_sensitive.value, 'hide', '未传 sensitive 时 xp_sensitive 应为 hide');
   for (const [name, c] of Object.entries(cookies)) {
     assert.match(c.raw, /Path=\//, `${name} Cookie 应有 Path=/`);
     assert.match(c.raw, /SameSite=Lax/i, `${name} Cookie 应有 SameSite=Lax`);
@@ -402,6 +406,7 @@ test('/settings：非法 ui/tr 归一化为 zh，缺省也是 zh；POST 405', as
   let cookies = readSetCookies(bad.res);
   assert.equal(cookies.xp_ui?.value, 'zh', '非法 ui 应归一化为 zh');
   assert.equal(cookies.xp_tr?.value, 'zh', '非法 tr 应归一化为 zh');
+  assert.equal(cookies.xp_sensitive?.value, 'hide', '缺省 sensitive 应为 hide');
   assert.equal(new URL(bad.res.headers.get('location'), BASE).pathname, '/docs', 'back=/docs 应保留');
 
   const bare = await fetchLocal('/settings', { redirect: 'manual' });
@@ -409,11 +414,27 @@ test('/settings：非法 ui/tr 归一化为 zh，缺省也是 zh；POST 405', as
   cookies = readSetCookies(bare.res);
   assert.equal(cookies.xp_ui?.value, 'zh', '缺省 ui 应为 zh');
   assert.equal(cookies.xp_tr?.value, 'zh', '缺省 tr 应为 zh');
+  assert.equal(cookies.xp_sensitive?.value, 'hide', '缺省 sensitive 应为 hide');
   assert.equal(new URL(bare.res.headers.get('location'), BASE).pathname, '/', '缺省 back 应回首页');
 
   const post = await fetchLocal('/settings?ui=en', { method: 'POST', redirect: 'manual' });
   assert.equal(post.res.status, 405, `POST /settings 应 405，实际 ${post.res.status}`);
   console.log('  ✔ 归一化 zh / 默认值 / POST 405');
+});
+
+test('/settings：sensitive=show/hide 写入 Cookie，非法值归一化为 hide', async (t) => {
+  if (skipIfNotReady(t)) return;
+
+  const show = await fetchLocal('/settings?ui=zh&tr=zh&sensitive=show&back=%2F', { redirect: 'manual' });
+  assert.equal(show.res.status, 302, `/settings 应 302，实际 ${show.res.status}`);
+  assert.equal(readSetCookies(show.res).xp_sensitive?.value, 'show', 'sensitive=show 应写入 show');
+
+  const hide = await fetchLocal('/settings?sensitive=hide', { redirect: 'manual' });
+  assert.equal(readSetCookies(hide.res).xp_sensitive?.value, 'hide', 'sensitive=hide 应写入 hide');
+
+  const invalid = await fetchLocal('/settings?sensitive=maybe', { redirect: 'manual' });
+  assert.equal(readSetCookies(invalid.res).xp_sensitive?.value, 'hide', '非法 sensitive 应回退为 hide');
+  console.log('  ✔ xp_sensitive=show/hide，非法值回退 hide');
 });
 
 test('/settings：back 只允许站内路径（防开放重定向）', async (t) => {
@@ -452,6 +473,8 @@ test('首页默认（无 Cookie）：<html lang="zh-CN"> + 中文设置卡片 + 
   assert.match(body, /<html lang="zh-CN">/, '默认应输出 <html lang="zh-CN">');
   assert.match(body, /action="\/settings"/, '首页应有设置表单（提交到 /settings）');
   assert.match(body, /设置/, '中文界面应包含「设置」');
+  assert.match(body, /name="sensitive"/, '设置表单应包含敏感内容选项');
+  assert.match(body, /<option value="hide" selected>隐藏<\/option>/, '默认应选中隐藏敏感内容');
   const cfg = i18nConfig(body);
   assert.deepEqual(
     cfg,
@@ -474,6 +497,7 @@ test('Cookie xp_ui=en：<html lang="en"> + 英文界面（含 Settings 卡片）
   assert.match(body, /<html lang="en">/, 'xp_ui=en 应输出 <html lang="en">');
   assert.match(body, /action="\/settings"/, '英文首页也应有设置表单');
   assert.match(body, /Settings/, '英文界面应包含 Settings');
+  assert.match(body, /Sensitive content/, '英文设置卡片应包含 Sensitive content');
   assert.doesNotMatch(body, /设置/, '英文界面不应出现中文「设置」');
   const cfg = i18nConfig(body);
   assert.deepEqual(
@@ -566,3 +590,70 @@ test('/search：data-tr-text + 翻译配置脚本（需要网络 + X_COOKIE）',
   console.log(`  ✔ /search en/ja -> 200, data-tr-text×${hooks}, ${elapsed}ms`);
 });
 
+test('敏感内容过滤：设置、API 与页面行为一致（需要网络）', async (t) => {
+  if (skipIfNotReady(t)) return;
+  if (skipIfNoLive(t)) return;
+
+  const apiShow = await fetchLocal(`/api/tweet/${SENSITIVE_ID}`);
+  if (apiShow.res.status !== 200) {
+    t.skip(`敏感内容示例帖子当前不可用（HTTP ${apiShow.res.status}），跳过过滤用例`);
+    return;
+  }
+  const shown = JSON.parse(apiShow.body);
+  if (!shown.tweet || shown.tweet.sensitive !== true) {
+    t.skip('示例帖子当前没有被 X 标记为 sensitive，跳过过滤用例');
+    return;
+  }
+  assert.equal(shown.sensitiveFilter, 'show', 'API 未设置偏好时应保持兼容，默认 show');
+  assert.match(apiShow.res.headers.get('vary') || '', /Cookie/i, '默认 API 响应应带 Vary: Cookie');
+  assert.equal(shown.tweet.filtered, undefined, 'show 模式不应标记 filtered');
+  assert.ok(shown.tweet.media.length > 0, 'show 模式应返回媒体');
+
+  const apiHide = await fetchLocal(`/api/tweet/${SENSITIVE_ID}?sensitive=hide`);
+  assertStatus(apiHide.res, apiHide.body, 200, 'GET /api/tweet/:id?sensitive=hide');
+  const hidden = JSON.parse(apiHide.body);
+  assert.equal(hidden.sensitiveFilter, 'hide', 'sensitiveFilter 应为 hide');
+  assert.equal(hidden.filteredSensitive, 1, 'filteredSensitive 应为 1');
+  assert.equal(hidden.tweet.sensitive, true, '隐藏后仍保留 sensitive 标记');
+  assert.equal(hidden.tweet.filtered, true, '隐藏后 tweet.filtered 应为 true');
+  assert.equal(hidden.tweet.text, '', '隐藏后正文应为空');
+  assert.deepEqual(hidden.tweet.media, [], '隐藏后媒体应为空');
+  assert.equal(hidden.tweet.quoted, null, '隐藏后引用应为空');
+  assert.ok(!apiHide.body.includes('Nilou/妮露'), '隐藏响应不应包含敏感正文');
+  assert.equal(apiHide.res.headers.get('x-sensitive-filter'), 'hide', '响应应带 x-sensitive-filter');
+
+  const alias = await fetchLocal(`/api/tweet/${SENSITIVE_ID}?include_sensitive=0`);
+  assert.equal(JSON.parse(alias.body).tweet.filtered, true, 'include_sensitive=0 应等价于 hide');
+
+  const cookieFiltered = await fetchLocal(`/api/tweet/${SENSITIVE_ID}`, {
+    headers: { cookie: 'xp_sensitive=hide' },
+  });
+  assert.equal(JSON.parse(cookieFiltered.body).tweet.filtered, true, 'xp_sensitive=hide Cookie 应生效');
+  assert.match(cookieFiltered.res.headers.get('vary') || '', /Cookie/i, 'Cookie 驱动过滤应带 Vary: Cookie');
+  assert.match(cookieFiltered.res.headers.get('cache-control') || '', /private/i, 'Cookie 驱动过滤应私有缓存');
+
+  const explicitShow = await fetchLocal(`/api/tweet/${SENSITIVE_ID}?sensitive=show`, {
+    headers: { cookie: 'xp_sensitive=hide' },
+  });
+  assert.equal(JSON.parse(explicitShow.body).tweet.filtered, undefined, '查询参数应覆盖 Cookie');
+
+  const normal = await fetchLocal(`/api/tweet/${STATUS_ID}?sensitive=hide`);
+  const normalJson = JSON.parse(normal.body);
+  assert.equal(normalJson.tweet.sensitive, false, '正常示例帖不应标记敏感');
+  assert.equal(normalJson.tweet.filtered, undefined, '正常帖不应被过滤');
+  assert.ok(normalJson.tweet.text.length > 0, '正常帖正文应保留');
+
+  const pageHide = await fetchLocal(`/status/${SENSITIVE_ID}`);
+  assertStatus(pageHide.res, pageHide.body, 200, '敏感帖子详情（默认隐藏）');
+  assert.match(pageHide.body, /sensitive-filter/, '默认设置应显示隐藏占位');
+  assert.match(pageHide.res.headers.get('vary') || '', /Cookie/i, 'HTML 应带 Vary: Cookie');
+  assert.ok(!pageHide.body.includes('Nilou/妮露'), '默认页面不应泄漏敏感正文');
+  assert.ok(!pageHide.body.includes('amplify_video'), '默认页面不应泄漏敏感媒体');
+
+  const pageShow = await fetchLocal(`/status/${SENSITIVE_ID}`, {
+    headers: { cookie: 'xp_sensitive=show' },
+  });
+  assert.ok(pageShow.body.includes('Nilou/妮露'), 'xp_sensitive=show 应展示敏感正文');
+  assert.ok(!pageShow.body.includes('class="sensitive-filter"'), 'show 模式不应显示隐藏占位');
+  console.log('  ✔ API ?sensitive=hide/show + Cookie + 页面隐藏/展示');
+});

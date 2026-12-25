@@ -20,6 +20,7 @@ import {
   userHref,
 } from "./layout.js";
 import { normalizeUiLang, t } from "./i18n.js";
+import { filterTweets } from "../sensitive.js";
 
 /* ============================== 内联图标（无外部资源） ============================== */
 const ICON_PATHS = {
@@ -271,6 +272,19 @@ export function renderMedia(media, options) {
 export function renderQuoted(tweet, options) {
   const lang = normalizeUiLang(options && options.lang);
   if (!tweet || typeof tweet !== "object") return "";
+  const showSensitive = Boolean(options && options.showSensitive);
+  if (tweet.sensitive === true && !showSensitive) {
+    const settingsHref = options && typeof options.settingsHref === "string" ? options.settingsHref : "";
+    return (
+      '<div class="tweet-quoted tweet-quoted--filtered" data-sensitive="true" data-filtered="true">' +
+      '<p class="sensitive-filter-title">' + escapeHtml(t(lang, "sensitive.filteredTitle")) + "</p>" +
+      (settingsHref
+        ? '<a class="sensitive-filter-link" href="' + escapeAttr(settingsHref) + '">' +
+          escapeHtml(t(lang, "sensitive.openSettings")) + "</a>"
+        : "") +
+      "</div>"
+    );
+  }
   const author = tweet.author && typeof tweet.author === "object" ? tweet.author : {};
   const displayName = firstText(author.name, author.screenName, t(lang, "common.unknownUser"));
   const screenName = firstText(author.screenName);
@@ -343,11 +357,15 @@ export function renderStats(stats, variant, options) {
 export function renderTweet(tweet, options) {
   const lang = normalizeUiLang(options && options.lang);
   const t0 = tweet && typeof tweet === "object" ? tweet : {};
+  const showSensitive = Boolean(options && options.showSensitive);
   const variant = options && options.variant === "detail"
     ? "detail"
     : options && options.variant === "reply"
       ? "reply"
       : "list";
+  const sensitive = t0.sensitive === true;
+  // 列表中彻底移除敏感帖子（页面会另外统计数量）；详情页保留卡片骨架 + 隐藏提示。
+  if (sensitive && !showSensitive && variant !== "detail") return "";
   const author = t0.author && typeof t0.author === "object" ? t0.author : {};
   const displayName = firstText(author.name, author.screenName, t(lang, "common.unknownUser"));
   const screenName = firstText(author.screenName);
@@ -380,22 +398,28 @@ export function renderTweet(tweet, options) {
       escapeHtml(replyToName) + "</a></p>"
     : "";
 
-  const hasText = firstText(t0.text) !== "";
-  const textHtml = hasText
-    ? '<div class="tweet-text"' + trTextAttrs(t0) + ">" + linkify(t0.text) + "</div>"
-    : "";
-  const mediaHtml = renderMedia(t0.media, { eager: variant === "detail", lang: lang });
-  const quotedHtml = t0.quoted ? renderQuoted(t0.quoted, { lang: lang }) : "";
-  const sensitive = t0.sensitive === true;
-  const sensitiveMask = sensitive
-    ? '<div class="sensitive-mask"><div class="sensitive-mask-inner"><span>' +
-      escapeHtml(t(lang, "sensitive.label")) + "</span>" +
-      '<button type="button" class="reveal-btn" data-reveal aria-expanded="false">' +
-      escapeHtml(t(lang, "sensitive.show")) + "</button>" +
-      "</div></div>"
-    : "";
-  const contentHtml =
-    '<div class="tweet-content">' + textHtml + mediaHtml + quotedHtml + sensitiveMask + "</div>";
+  const settingsHref = options && typeof options.settingsHref === "string" ? options.settingsHref : "";
+  const filtered = sensitive && !showSensitive;
+  let contentHtml;
+  if (filtered) {
+    contentHtml =
+      '<div class="tweet-content"><div class="sensitive-filter" role="note" data-filtered="true">' +
+      '<p class="sensitive-filter-title">' + escapeHtml(t(lang, "sensitive.filteredTitle")) + "</p>" +
+      '<p class="sensitive-filter-desc">' + escapeHtml(t(lang, "sensitive.filteredDesc")) + "</p>" +
+      (settingsHref
+        ? '<a class="btn btn-ghost sensitive-filter-link" href="' + escapeAttr(settingsHref) + '">' +
+          escapeHtml(t(lang, "sensitive.openSettings")) + "</a>"
+        : "") +
+      "</div></div>";
+  } else {
+    const hasText = firstText(t0.text) !== "";
+    const textHtml = hasText
+      ? '<div class="tweet-text"' + trTextAttrs(t0) + ">" + linkify(t0.text) + "</div>"
+      : "";
+    const mediaHtml = renderMedia(t0.media, { eager: variant === "detail", lang: lang });
+    const quotedHtml = t0.quoted ? renderQuoted(t0.quoted, { lang: lang, showSensitive: showSensitive, settingsHref: settingsHref }) : "";
+    contentHtml = '<div class="tweet-content">' + textHtml + mediaHtml + quotedHtml + "</div>";
+  }
 
   const statsHtml = renderStats(t0.stats, variant, {
     statusHref: variant === "list" && t0.id ? statusHref(t0.id, from) : "",
@@ -419,7 +443,11 @@ export function renderTweet(tweet, options) {
   const detailFooter = variant === "detail" ? statsHtml + timestampHtml : "";
   const mainHtml =
     '<div class="tweet-main">' +
-    '<div class="tweet-head">' + nameHtml + verified + handleHtml + dot + timeHtml + "</div>" +
+    '<div class="tweet-head">' + nameHtml + verified + handleHtml + dot + timeHtml +
+    (sensitive && showSensitive
+      ? '<span class="sensitive-badge">' + escapeHtml(t(lang, "sensitive.label")) + "</span>"
+      : "") +
+    "</div>" +
     replyToHtml + contentHtml +
     (variant === "detail" ? "" : statsHtml) +
     "</div>";
@@ -435,7 +463,10 @@ export function renderTweet(tweet, options) {
       : "";
 
   return (
-    '<article class="tweet tweet--' + variant + (sensitive ? " sensitive" : "") + '"' +
+    '<article class="tweet tweet--' + variant + (sensitive ? " sensitive" : "") +
+    (filtered ? " filtered" : "") + '"' +
+    attr("data-sensitive", sensitive ? "true" : "") +
+    attr("data-filtered", filtered ? "true" : "") +
     attr("data-tweet-id", t0.id) + ">" +
     hitArea +
     '<div class="tweet-inner">' + avatarWrap + mainHtml + "</div>" +
@@ -445,7 +476,8 @@ export function renderTweet(tweet, options) {
 
 /** 批量渲染；自动过滤 null/undefined 项。options.lang 透传给每张卡片。 */
 export function renderTweetList(tweets, options) {
-  const list = Array.isArray(tweets) ? tweets.filter(Boolean) : [];
+  const showSensitive = Boolean(options && options.showSensitive);
+  const list = filterTweets(tweets, showSensitive).tweets;
   if (!list.length) return "";
   return list.map(function (tweet) {
     return renderTweet(tweet, options);

@@ -69,7 +69,8 @@ const outputs = {
   "home.html": renderHomePage(),
   "status.html": renderStatusPage(statusPage),
   "status-no-replies.html": renderStatusPage(statusPageNoReplies),
-  "status-sensitive.html": renderStatusPage(statusPageSensitive),
+  "status-sensitive.html": renderStatusPage(Object.assign({}, statusPageSensitive, { showSensitive: true })),
+  "status-sensitive-hidden.html": renderStatusPage(statusPageSensitive),
   "status-edge.html": renderStatusPage({ tweet: tweetEdgeCase, replies: [] }),
   "user.html": renderUserPage(userPage),
   "user-banner.html": renderUserPage(userPageWithBanner),
@@ -205,13 +206,22 @@ has(noReplies, "3,204", "浏览数为数字时千分位");
 
 const sensitive = outputs["status-sensitive.html"];
 has(sensitive, 'class="tweet tweet--detail sensitive"', "敏感内容 sensitive 类");
-has(sensitive, 'data-reveal', "敏感内容显示按钮");
-has(sensitive, 'class="sensitive-mask"', "敏感内容遮罩");
+has(sensitive, 'data-sensitive="true"', "敏感内容 data-sensitive 标记");
+has(sensitive, 'sensitive-badge', "展示模式下带敏感内容标签");
+hasNot(sensitive, 'class="sensitive-filter"', "展示模式不显示过滤占位");
 has(sensitive, 'class="media media--single media--video"', "视频单媒体容器");
 has(sensitive, "<video", "视频内联播放器");
 has(sensitive, "controls", "视频带控制条");
 has(sensitive, "poster=", "视频带封面图");
 has(sensitive, "88.1K", "视频帖浏览数");
+
+const sensitiveHidden = outputs["status-sensitive-hidden.html"];
+has(sensitiveHidden, 'class="tweet tweet--detail sensitive filtered"', "隐藏模式带 filtered 类");
+has(sensitiveHidden, 'class="sensitive-filter"', "隐藏模式显示敏感内容占位");
+has(sensitiveHidden, 'data-filtered="true"', "隐藏模式标记 data-filtered");
+hasNot(sensitiveHidden, "这段 30 秒的延时", "隐藏模式不泄漏正文");
+hasNot(sensitiveHidden, "/media/pbs.twimg.com/ext_tw_video_thumb", "隐藏模式不泄漏媒体");
+has(sensitiveHidden, "/settings?", "隐藏模式提供设置入口");
 
 const edge = outputs["status-edge.html"];
 check("极端数据不崩溃（空作者/空正文/null stats）", typeof edge === "string" && edge.length > 500);
@@ -350,7 +360,7 @@ const videoNoPoster = Object.assign({}, tweetVideoSensitive, {
     },
   ],
 });
-const videoNoPosterHtml = renderStatusPage({ tweet: videoNoPoster, replies: [] });
+const videoNoPosterHtml = renderStatusPage({ tweet: videoNoPoster, replies: [], showSensitive: true });
 has(videoNoPosterHtml, "<video", "缺 poster 时仍渲染播放器");
 has(videoNoPosterHtml, "下载视频", "缺 poster 时有下载兜底");
 checkBalanced(videoNoPosterHtml, "无 poster 视频页");
@@ -516,6 +526,9 @@ has(home, 'class="settings-form" action="/settings" method="get"', "首页设置
 has(home, '<input type="hidden" name="back" value="/">', "设置表单 hidden back=/");
 has(home, '<select class="select" id="set-ui" name="ui">', "设置：界面语言 select");
 has(home, '<select class="select" id="set-tr" name="tr">', "设置：翻译语言 select");
+has(home, '<select class="select" id="set-sensitive" name="sensitive">', "设置：敏感内容 select");
+has(home, '<option value="hide" selected>隐藏</option>', "敏感内容默认选中隐藏");
+has(home, '<option value="show">显示</option>', "敏感内容可选显示");
 has(home, '<option value="zh" selected>中文</option>', "界面语言默认选中中文");
 has(home, '<option value="zh-TW">繁體中文</option>', "翻译语言含繁體中文");
 has(home, '<option value="en">English</option>', "翻译语言含 English");
@@ -656,8 +669,8 @@ has(statusEn, '"ja":"Japanese"', "英文语言名表 Japanese");
 has(statusEn, '"zh-TW":"Traditional Chinese"', "英文语言名表 Traditional Chinese");
 
 const statusZhScripts = inlineScripts(statusZh);
-check("详情页内联脚本 4 段（配置/显示/返回/译文）", statusZhScripts.length === 4, "count=" + statusZhScripts.length);
-check("首页内联脚本 4 段（配置/显示/返回/表单）", inlineScripts(home).length === 4, "count=" + inlineScripts(home).length);
+check("详情页内联脚本 3 段（配置/返回/译文）", statusZhScripts.length === 3, "count=" + statusZhScripts.length);
+check("首页内联脚本 3 段（配置/返回/表单）", inlineScripts(home).length === 3, "count=" + inlineScripts(home).length);
 
 /* ============================== 文档页 ============================== */
 const docsZh = outputs["docs.html"];
@@ -666,6 +679,8 @@ has(docsZh, "端点总览", "中文文档端点总览");
 has(docsZh, "POST /api/translate", "文档含翻译端点行");
 has(docsZh, "GET /settings", "文档含设置端点行");
 has(docsZh, "8 · 翻译与设置", "文档含翻译与设置小节");
+has(docsZh, "9 · 敏感内容过滤", "文档含敏感内容过滤小节");
+has(docsZh, "sensitive=hide", "文档含 API sensitive 参数示例");
 has(docsZh, 'aria-current="page"', "文档页导航高亮");
 
 const docsEn = outputs["docs-en.html"];

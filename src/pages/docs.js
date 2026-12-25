@@ -94,9 +94,13 @@ export function renderDocsPage(options = {}) {
           '    "author": { "name": "Douyin cos", "screenName": "ItsMell326821", "avatar": "/media/...", "verified": false },\n' +
           '    "stats": { "replies": 8, "reposts": 43, "likes": 2150, "quotes": 0, "views": "50.2K" },\n' +
           '    "media": [{ "type": "photo", "src": "/media/pbs.twimg.com/media/...?format=jpg&name=large", "width": 1080, "height": 1935 }]\n' +
+          '    "media": [{ "type": "photo", "src": "/media/pbs.twimg.com/media/...?format=jpg&name=large", "width": 1080, "height": 1935 }],\n' +
+          '    "sensitive": false\n' +
           "  },\n" +
           '  "replies": [ /* ' + t0("docs.sample.sameTweet") + " */ ],\n" +
-          '  "source": "ssr"\n' +
+          '  "source": "ssr",\n' +
+          '  "sensitiveFilter": "show",\n' +
+          '  "filteredSensitive": 0\n' +
           "}"
       )}
       <p class="docs-note">${t0("docs.s1.note")}</p>
@@ -212,16 +216,32 @@ export function renderDocsPage(options = {}) {
         { name: "lang", desc: t0("docs.param.lang") },
       ], lang)}
       ${code(
-        "curl -i '" + base + "/settings?ui=en&tr=ja&back=/'\n" +
-          "# 302 Location: " + base + "/   Set-Cookie: xp_ui=en; xp_tr=ja"
+        "curl -i '" + base + "/settings?ui=en&tr=ja&sensitive=show&back=/'\n" +
+          "# 302 Location: " + base + "/   Set-Cookie: xp_ui=en; xp_tr=ja; xp_sensitive=show"
       )}
       ${params([
         { name: "ui", desc: t0("docs.param.ui") },
         { name: "tr", desc: t0("docs.param.tr") },
+        { name: "sensitive", desc: t0("docs.param.sensitive") },
         { name: "back", desc: t0("docs.param.back") },
       ], lang)}
       <p class="docs-note">${t0("docs.s8.ok")}</p>
       <p class="docs-note">${t0("docs.s8.note")}</p>
+    </section>
+
+    <section class="docs-section">
+      <h2>${escapeHtml(t0("docs.s9.title"))}</h2>
+      <p class="section-desc">${t0("docs.s9.desc")}</p>
+      <p class="section-desc">${t0("docs.s9.ui")}</p>
+      <p class="section-desc">${t0("docs.s9.api")}</p>
+      ${code(
+        "curl '" + base + "/api/tweet/2133774257616265673?sensitive=hide'\n" +
+          "# => { \"sensitiveFilter\": \"hide\", \"filteredSensitive\": 1,\n" +
+          "#      \"tweet\": { \"sensitive\": true, \"filtered\": true, \"text\": \"\", \"media\": [], ... } }\n" +
+          "curl '" + base + "/api/user/DyDycosplay?sensitive=hide'\n" +
+          "# => { \"tweets\": [ /* sensitive posts removed */ ], \"filteredSensitive\": 2, ... }"
+      )}
+      <p class="docs-note">${t0("docs.s9.note")}</p>
     </section>
 
     <section class="docs-section">

@@ -291,6 +291,13 @@ const MESSAGES = {
     "media.aria": "{label}：{alt}",
     "sensitive.label": "敏感内容",
     "sensitive.show": "显示",
+    "sensitive.modeHide": "隐藏",
+    "sensitive.modeShow": "显示",
+    "sensitive.filteredTitle": "敏感内容已隐藏",
+    "sensitive.filteredDesc": "当前设置不展示敏感内容。你可以在设置中开启「显示敏感内容」。",
+    "sensitive.openSettings": "在设置中显示",
+    "sensitive.showAll": "显示敏感内容",
+    "sensitive.hiddenNotice": "已隐藏 {count} 条敏感内容",
 
     /* ---- 首页 ---- */
     "home.eyebrow": "只读 · 无广告 · 服务端渲染",
@@ -311,6 +318,8 @@ const MESSAGES = {
     "home.settings": "设置",
     "home.settingsUi": "界面语言",
     "home.settingsTr": "翻译语言",
+    "home.settingsSensitive": "敏感内容",
+    "home.settingsSensitiveHelp": "选择隐藏时，列表会移除敏感帖子，帖子详情只显示隐藏提示。",
     "home.settingsSave": "保存设置",
     "home.settingsHelp": "帖子翻译由 X 原生翻译提供；失败时保留原文并给出提示。",
     "home.settingsHint": "保存后会写入本浏览器的 Cookie，下次打开自动生效。",
@@ -348,7 +357,7 @@ const MESSAGES = {
     "docs.ep.media": "媒体代理（pbs / video / abs），支持 Range",
     "docs.ep.health": "健康检查",
     "docs.ep.translate": "帖子翻译（X 原生 Grok 翻译；失败返回原因，不改原文）",
-    "docs.ep.settings": "保存界面语言 / 翻译语言偏好（写 Cookie 后 302 返回）",
+    "docs.ep.settings": "保存界面语言 / 翻译语言 / 敏感内容偏好（写 Cookie 后 302 返回）",
     "docs.s1.title": "1 · 单条帖子",
     "docs.s1.desc": "<code>GET /api/tweet/:id</code> — id 为 15~25 位数字。",
     "docs.code.replies": "回复",
@@ -397,18 +406,28 @@ const MESSAGES = {
     "docs.s7.title": "7 · 一句话开始",
     "docs.s8.title": "8 · 翻译与设置",
     "docs.s8.desc":
-      "<code>POST /api/translate</code> 用 X 原生 Grok 翻译一条帖子；<code>GET /settings</code> 写入界面语言与翻译语言偏好（Cookie）。",
+      "<code>POST /api/translate</code> 用 X 原生 Grok 翻译一条帖子；<code>GET /settings</code> 写入界面语言、翻译语言与敏感内容偏好（Cookie）。",
     "docs.param.to": "目标语言：zh（默认）| zh-TW | en | ja | ko",
     "docs.param.lang": "帖子原语言（如 ja），用于成功时显示「译自 xx」",
     "docs.param.id": "帖子 ID",
     "docs.param.text": "正文纯文本（开启 Google 兜底时才用；原生翻译按 id 取文本）",
     "docs.param.ui": "界面语言：zh（默认）| en",
     "docs.param.tr": "翻译语言：zh（默认）| zh-TW | en | ja | ko",
+    "docs.param.sensitive": "敏感内容：hide（默认，隐藏）| show（展示）",
     "docs.param.back": "保存后 302 返回的站内路径（默认 /）",
     "docs.s8.ok":
       "成功返回 <code>{ok:true, text, sourceLang, provider, to}</code>；失败返回 <code>{ok:false, reason, message}</code>（HTTP 200，reason：rate_limited / unavailable / not_found / unsupported / too_long / invalid）。原生翻译失败时页面保留原文并提示；默认不自动走 Google，配置 <code>TRANSLATE_FALLBACK=google</code> 可启用兜底。",
     "docs.s8.note":
-      "原生接口：<code>POST https://api.x.com/2/grok/translation.json</code>，body <code>{content_type:\"POST\", id, dst_lang}</code>，响应是 NDJSON，按行拼接 <code>result.text</code>，需要登录 Cookie。<code>/settings</code> 会设置 <code>xp_ui</code> / <code>xp_tr</code> 两个 Cookie（1 年，SameSite=Lax）。",
+      "原生接口：<code>POST https://api.x.com/2/grok/translation.json</code>，body <code>{content_type:\"POST\", id, dst_lang}</code>，响应是 NDJSON，按行拼接 <code>result.text</code>，需要登录 Cookie。<code>/settings</code> 会设置 <code>xp_ui</code> / <code>xp_tr</code> / <code>xp_sensitive</code> 三个 Cookie（1 年，SameSite=Lax）。",
+    "docs.s9.title": "9 · 敏感内容过滤",
+    "docs.s9.desc":
+      "每条 Tweet 都带有 <code>sensitive</code> 布尔值（来源 X 的 <code>possibly_sensitive</code>）。页面与 API 使用同一判断。",
+    "docs.s9.ui":
+      "界面：首页「设置」中的「敏感内容」可选 <code>hide</code>（默认）或 <code>show</code>。隐藏时，列表会移除敏感帖子并提示隐藏数量；帖子详情只显示作者信息与隐藏提示，正文、媒体和引用内容均不下发。展示时敏感帖子正常渲染，不模糊。设置保存在 <code>xp_sensitive</code> Cookie（1 年，SameSite=Lax）。",
+    "docs.s9.api":
+      "API：<code>/api/tweet/:id</code>、<code>/api/tweet/:id/replies</code>、<code>/api/user/:name</code>、<code>/api/search</code> 都支持 <code>?sensitive=hide|show</code>。未传参时优先使用请求里的 <code>xp_sensitive</code> Cookie；没有 Cookie 则默认 <code>show</code>（保持既有行为）。响应新增 <code>sensitiveFilter</code> 与 <code>filteredSensitive</code>：前者为本次生效的模式，后者为被移除或清空内容的顶层帖子数。单帖被隐藏时返回 200，<code>tweet.filtered=true</code> 且正文/媒体/引用为空；列表中被隐藏的帖子不会出现在数组里。",
+    "docs.s9.note":
+      "示例：<code>curl '/api/tweet/2133774257616265673?sensitive=hide'</code> 返回 <code>filtered:true</code> 且不包含正文与媒体；同一帖子 <code>?sensitive=show</code> 返回完整内容。",
     "docs.required": "必需",
   },
 
@@ -510,6 +529,13 @@ const MESSAGES = {
     "media.aria": "{label}: {alt}",
     "sensitive.label": "Sensitive content",
     "sensitive.show": "Show",
+    "sensitive.modeHide": "Hide",
+    "sensitive.modeShow": "Show",
+    "sensitive.filteredTitle": "Sensitive content hidden",
+    "sensitive.filteredDesc": "Your current setting hides sensitive content. You can enable “Show sensitive content” in Settings.",
+    "sensitive.openSettings": "Show in settings",
+    "sensitive.showAll": "Show sensitive content",
+    "sensitive.hiddenNotice": "{count} sensitive post(s) hidden",
 
     /* ---- home ---- */
     "home.eyebrow": "Read-only · No ads · Server-rendered",
@@ -530,6 +556,8 @@ const MESSAGES = {
     "home.settings": "Settings",
     "home.settingsUi": "Interface language",
     "home.settingsTr": "Translation language",
+    "home.settingsSensitive": "Sensitive content",
+    "home.settingsSensitiveHelp": "When hidden, sensitive posts are removed from lists and their detail pages show only a notice.",
     "home.settingsSave": "Save settings",
     "home.settingsHelp": "Post translations come from X's native translation; if it fails, the original text stays with a notice.",
     "home.settingsHint": "Saved in a cookie in this browser and applied automatically next time.",
@@ -567,7 +595,7 @@ const MESSAGES = {
     "docs.ep.media": "Media proxy (pbs / video / abs) with Range support",
     "docs.ep.health": "Health check",
     "docs.ep.translate": "Translate a post (X native Grok translation; failures return a reason and keep the original)",
-    "docs.ep.settings": "Save UI language / translation language preferences (sets cookies, then 302)",
+    "docs.ep.settings": "Save UI language / translation language / sensitive content preferences (sets cookies, then 302)",
     "docs.s1.title": "1 · Single post",
     "docs.s1.desc": "<code>GET /api/tweet/:id</code> — id is a 15–25 digit number.",
     "docs.code.replies": "replies",
@@ -616,18 +644,28 @@ const MESSAGES = {
     "docs.s7.title": "7 · Quick start",
     "docs.s8.title": "8 · Translation and settings",
     "docs.s8.desc":
-      "<code>POST /api/translate</code> translates one post with X native Grok translation; <code>GET /settings</code> stores the UI language and translation language preferences as cookies.",
+      "<code>POST /api/translate</code> translates one post with X native Grok translation; <code>GET /settings</code> stores the UI language, translation language and sensitive content preferences as cookies.",
     "docs.param.to": "Target language: zh (default) | zh-TW | en | ja | ko",
     "docs.param.lang": "Original post language (e.g. ja), used to show “Translated from …” on success",
     "docs.param.id": "Post ID",
     "docs.param.text": "Plain post text (only used by the optional Google fallback; native translation fetches text by id)",
     "docs.param.ui": "UI language: zh (default) | en",
     "docs.param.tr": "Translation language: zh (default) | zh-TW | en | ja | ko",
+    "docs.param.sensitive": "Sensitive content: hide (default, hidden) | show (displayed)",
     "docs.param.back": "In-site path to 302 to after saving (default /)",
     "docs.s8.ok":
       "Success: <code>{ok:true, text, sourceLang, provider, to}</code>. Failure: <code>{ok:false, reason, message}</code> (HTTP 200; reason: rate_limited / unavailable / not_found / unsupported / too_long / invalid). When native translation fails the page keeps the original text and shows a notice; Google is not used automatically unless <code>TRANSLATE_FALLBACK=google</code> is set.",
     "docs.s8.note":
-      "Native endpoint: <code>POST https://api.x.com/2/grok/translation.json</code> with body <code>{content_type:\"POST\", id, dst_lang}</code>; the response is NDJSON and <code>result.text</code> chunks are concatenated in order. Requires a login cookie. <code>/settings</code> sets the <code>xp_ui</code> / <code>xp_tr</code> cookies (1 year, SameSite=Lax).",
+      "Native endpoint: <code>POST https://api.x.com/2/grok/translation.json</code> with body <code>{content_type:\"POST\", id, dst_lang}</code>; the response is NDJSON and <code>result.text</code> chunks are concatenated in order. Requires a login cookie. <code>/settings</code> sets the <code>xp_ui</code> / <code>xp_tr</code> / <code>xp_sensitive</code> cookies (1 year, SameSite=Lax).",
+    "docs.s9.title": "9 · Sensitive content filtering",
+    "docs.s9.desc":
+      "Every Tweet carries a boolean <code>sensitive</code> flag (from X's <code>possibly_sensitive</code>). Pages and APIs use the same predicate.",
+    "docs.s9.ui":
+      "UI: the “Sensitive content” setting on the home page accepts <code>hide</code> (default) or <code>show</code>. When hidden, sensitive posts are removed from lists (with a hidden count notice); a sensitive post's detail page shows only the author metadata and a notice — text, media and quoted content are not sent. When shown, sensitive posts render normally without blur. The preference is stored in the <code>xp_sensitive</code> cookie (1 year, SameSite=Lax).",
+    "docs.s9.api":
+      "API: <code>/api/tweet/:id</code>, <code>/api/tweet/:id/replies</code>, <code>/api/user/:name</code> and <code>/api/search</code> all accept <code>?sensitive=hide|show</code>. Without the parameter, an <code>xp_sensitive</code> request cookie is honored; with neither, the default is <code>show</code> (backwards compatible). Responses add <code>sensitiveFilter</code> and <code>filteredSensitive</code>: the active mode and the number of top-level posts removed or redacted. A hidden single post still returns 200 with <code>tweet.filtered=true</code> and empty text/media/quoted; hidden list items are absent from the array.",
+    "docs.s9.note":
+      "Example: <code>curl '/api/tweet/2133774257616265673?sensitive=hide'</code> returns <code>filtered:true</code> without text or media; the same post with <code>?sensitive=show</code> returns the full content.",
     "docs.required": "required",
   },
 };

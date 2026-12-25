@@ -17,8 +17,9 @@
 
 import { XError, getTweet, proxyMediaUrl, isAllowedMediaHost, fetchUpstream } from './xclient.js';
 import { getUser, search } from './xgraphql.js';
-import { readPrefs, normalizeUiLang, normalizeTrLang, safeBackPath } from './prefs.js';
+import { readPrefs, normalizeUiLang, normalizeTrLang, normalizeSensitiveMode, safeBackPath } from './prefs.js';
 import { translateTweet } from './translate.js';
+import { filterTweets, redactSingleTweet } from './sensitive.js';
 import {
   renderHomePage,
   renderStatusPage,
@@ -64,7 +65,7 @@ export default {
 };
 
 async function route(request, url, env, ctx, prefs) {
-  prefs = prefs || { ui: 'zh', tr: 'zh' };
+  prefs = prefs || { ui: 'zh', tr: 'zh', sensitive: 'hide', sensitiveSet: false };
   // 外部调用：浏览器跨域预检
   if (request.method === 'OPTIONS') {
     return new Response(null, {
@@ -101,7 +102,7 @@ async function route(request, url, env, ctx, prefs) {
     return cachedHtml(
       request,
       ctx,
-      () => renderHomePage({ lang: prefs.ui, tr: prefs.tr }),
+      () => renderHomePage({ lang: prefs.ui, tr: prefs.tr, sensitive: prefs.sensitive }),
       HTML_CACHE_SECONDS,
       prefs,
     );
@@ -111,6 +112,7 @@ async function route(request, url, env, ctx, prefs) {
   if (path === '/settings') {
     const ui = normalizeUiLang(url.searchParams.get('ui'));
     const tr = normalizeTrLang(url.searchParams.get('tr'));
+    const sensitive = normalizeSensitiveMode(url.searchParams.get('sensitive'));
     const back = safeBackPath(url.searchParams.get('back'));
     const secure = url.protocol === 'https:' ? '; Secure' : '';
     const headers = new Headers({
@@ -121,6 +123,10 @@ async function route(request, url, env, ctx, prefs) {
     headers.append(
       'set-cookie',
       'xp_tr=' + encodeURIComponent(tr) + '; Path=/; Max-Age=31536000; SameSite=Lax' + secure,
+    );
+    headers.append(
+      'set-cookie',
+      'xp_sensitive=' + sensitive + '; Path=/; Max-Age=31536000; SameSite=Lax' + secure,
     );
     return new Response(null, { status: 302, headers });
   }
@@ -142,7 +148,7 @@ async function route(request, url, env, ctx, prefs) {
 
   // /api/*
   if (path.startsWith('/api/')) {
-    return api(request, url, path, xctx);
+    return api(request, url, path, xctx, prefs);
   }
 
   // /status?url=<带链接或纯 ID>：首页表单的降级路径（无 JS 也能用）
@@ -232,6 +238,8 @@ async function statusPage(request, id, screenName, xctx, ctx, prefs) {
   }
   page.lang = prefs.ui;
   page.tr = prefs.tr;
+  page.showSensitive = prefs.sensitive === 'show';
+  page.selfPath = reqUrl.pathname + reqUrl.search;
   const response = html(renderStatusPage(page), 200, HTML_CACHE_SECONDS);
   writeCache(request, ctx, response.clone(), HTML_CACHE_SECONDS, prefs);
   return response;
@@ -245,6 +253,8 @@ async function userPage(request, screenName, xctx, ctx, prefs) {
   page.from = new URL(request.url).pathname + new URL(request.url).search;
   page.lang = prefs.ui;
   page.tr = prefs.tr;
+  page.showSensitive = prefs.sensitive === 'show';
+  page.selfPath = new URL(request.url).pathname + new URL(request.url).search;
   const response = html(renderUserPage(page), 200, cursor ? 30 : HTML_CACHE_SECONDS);
   writeCache(request, ctx, response.clone(), cursor ? 30 : HTML_CACHE_SECONDS, prefs);
   return response;
@@ -298,6 +308,8 @@ async function searchPage(request, url, xctx, ctx, prefs) {
   page.from = url.pathname + url.search;
   page.lang = prefs.ui;
   page.tr = prefs.tr;
+  page.showSensitive = prefs.sensitive === 'show';
+  page.selfPath = url.pathname + url.search;
   const response = html(renderSearchPage(page), 200, page.tweets && page.tweets.length ? Math.min(HTML_CACHE_SECONDS, 60) : 0);
   if (page.tweets && page.tweets.length) {
     writeCache(request, ctx, response.clone(), Math.min(HTML_CACHE_SECONDS, 60), prefs);
@@ -309,13 +321,17 @@ async function searchPage(request, url, xctx, ctx, prefs) {
  * API
  * ------------------------------------------------------------------ */
 
-async function api(request, url, path, xctx) {
+async function api(request, url, path, xctx, prefs) {
   if (path === '/api/translate') {
     return handleTranslate(request, url, xctx);
   }
 
   const m = path.match(/^\/api\/tweet\/(\d+)$/);
-  if (m) return json(await getTweet(xctx, m[1]));
+  if (m) {
+    const page = await getTweet(xctx, m[1]);
+    const info = apiSensitiveInfo(url, prefs);
+    return jsonForSensitive(apiTweetPage(page, info), info);
+  }
 
   // 帖子回复翻页：/api/tweet/:id?cursor=...
   const mr = path.match(/^\/api\/tweet\/(\d+)\/replies$/);
@@ -323,11 +339,33 @@ async function api(request, url, path, xctx) {
     const cursor = url.searchParams.get('cursor') || null;
     const { fetchTweetReplies } = await import('./xgraphql.js');
     const page = await fetchTweetReplies(xctx, mr[1], cursor);
-    return json({ replies: page.replies, cursor: page.cursor });
+    const info = apiSensitiveInfo(url, prefs);
+    const filtered = filterTweets(page.replies, info.mode === 'show');
+    return jsonForSensitive(
+      {
+        replies: filtered.tweets,
+        cursor: page.cursor,
+        sensitiveFilter: info.mode,
+        filteredSensitive: filtered.hidden,
+      },
+      info,
+    );
   }
 
   const mu = path.match(/^\/api\/user\/([A-Za-z0-9_]{1,15})$/);
-  if (mu) return json(await getUser(xctx, mu[1]));
+  if (mu) {
+    const page = await getUser(xctx, mu[1]);
+    const info = apiSensitiveInfo(url, prefs);
+    const filtered = filterTweets(page.tweets, info.mode === 'show');
+    return jsonForSensitive(
+      Object.assign({}, page, {
+        tweets: filtered.tweets,
+        sensitiveFilter: info.mode,
+        filteredSensitive: filtered.hidden,
+      }),
+      info,
+    );
+  }
 
   if (path === '/api/diag/search') {
     // 诊断端点：需要 env.DIAG_KEY，未配置时视为不存在
@@ -343,10 +381,72 @@ async function api(request, url, path, xctx) {
     if (!q) return json({ error: 'missing q' }, 400);
     const product = url.searchParams.get('f') === 'top' ? 'Top' : 'Latest';
     const pages = Math.min(5, Math.max(1, Number(url.searchParams.get('pages') || 1) || 1));
-    return json(await search(xctx, q, { product, cursor: url.searchParams.get('cursor'), pages }));
+    const page = await search(xctx, q, { product, cursor: url.searchParams.get('cursor'), pages });
+    const info = apiSensitiveInfo(url, prefs);
+    const filtered = filterTweets(page.tweets, info.mode === 'show');
+    return jsonForSensitive(
+      Object.assign({}, page, {
+        tweets: filtered.tweets,
+        sensitiveFilter: info.mode,
+        filteredSensitive: filtered.hidden,
+      }),
+      info,
+    );
   }
 
   return json({ error: 'not found' }, 404);
+}
+
+/* ------------------------------------------------------------------ *
+ * 敏感内容过滤（API）
+ * ------------------------------------------------------------------ */
+
+/**
+ * API 的过滤模式解析：查询参数优先，其次 xp_sensitive Cookie，都没有时默认 show（兼容既有 API）。
+ * 支持 ?sensitive=hide|show 与 ?include_sensitive=0|1 两种写法。
+ */
+function apiSensitiveInfo(url, prefs) {
+  const cookieMode = prefs && prefs.sensitiveSet ? prefs.sensitive : null;
+  const fallback = cookieMode || 'show';
+  const raw = url.searchParams.get('sensitive');
+  if (raw !== null) {
+    const mode = normalizeSensitiveMode(raw, fallback);
+    return { mode, source: 'query' };
+  }
+  const include = url.searchParams.get('include_sensitive');
+  if (include !== null) {
+    const v = String(include).trim().toLowerCase();
+    if (['1', 'true', 'yes', 'on', 'show'].includes(v)) return { mode: 'show', source: 'query' };
+    if (['0', 'false', 'no', 'off', 'hide'].includes(v)) return { mode: 'hide', source: 'query' };
+  }
+  if (cookieMode) return { mode: cookieMode, source: 'cookie' };
+  return { mode: 'show', source: 'default' };
+}
+
+function apiTweetPage(page, info) {
+  const show = info.mode === 'show';
+  const focal = redactSingleTweet(page.tweet, show);
+  const filtered = filterTweets(page.replies, show);
+  return Object.assign({}, page, {
+    tweet: focal.tweet,
+    replies: filtered.tweets,
+    sensitiveFilter: info.mode,
+    filteredSensitive: focal.hidden + filtered.hidden,
+  });
+}
+
+/** 带过滤元数据的 JSON；Cookie 驱动的过滤不能共享缓存。 */
+function jsonForSensitive(data, info, noStore = false) {
+  const response = json(data, 200, noStore);
+  if (info) {
+    response.headers.set('x-sensitive-filter', info.mode);
+    if (info.source !== 'query') response.headers.set('vary', 'Cookie');
+    if (info.source === 'cookie') {
+      response.headers.set('vary', 'Cookie');
+      response.headers.set('cache-control', 'private, max-age=60');
+    }
+  }
+  return response;
 }
 
 /* ------------------------------------------------------------------ *
@@ -474,7 +574,7 @@ function favicon() {
 }
 
 function html(body, status = 200, cacheSeconds = 0) {
-  const headers = new Headers({ 'content-type': 'text/html; charset=utf-8' });
+  const headers = new Headers({ 'content-type': 'text/html; charset=utf-8', vary: 'Cookie' });
   if (cacheSeconds > 0) {
     headers.set('cache-control', 'public, max-age=' + cacheSeconds + ', s-maxage=' + cacheSeconds);
   } else {
@@ -538,6 +638,7 @@ function cacheRequest(request, prefs) {
   if (prefs) {
     u.searchParams.set('__ui', prefs.ui || 'zh');
     u.searchParams.set('__tr', prefs.tr || 'zh');
+    u.searchParams.set('__sensitive', prefs.sensitive || 'hide');
   }
   return new Request(u.toString(), { method: 'GET' });
 }

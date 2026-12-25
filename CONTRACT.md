@@ -50,6 +50,13 @@ export function proxyMediaUrl(absUrl)               // -> '/media/pbs.twimg.com/
 { query: "原神", product: "Latest", tweets: Tweet[], cursor: null|string }
 ```
 
+敏感内容过滤（v1.1 追加）：`Tweet.sensitive` 是唯一判定来源。页面函数支持 `showSensitive: boolean`
+（默认隐藏），隐藏时列表移除敏感帖子，详情页只渲染占位且不得在正文/媒体/meta 中泄漏内容。
+API `/api/tweet/:id`、`/api/tweet/:id/replies`、`/api/user/:name`、`/api/search` 接受
+`?sensitive=hide|show`（兼容 `?include_sensitive=0|1`）；无查询参数时读 `xp_sensitive` Cookie，
+仍无则默认 `show`。响应追加 `sensitiveFilter: 'hide'|'show'` 与 `filteredSensitive: number`；
+被隐藏的单帖返回 HTTP 200，`tweet.filtered=true`，`text/media/quoted` 为空。
+
 ## 页面层 `src/pages/`（子代理 B 负责）
 
 导出（全部返回 HTML 字符串，服务端渲染，无客户端框架）：
@@ -65,7 +72,7 @@ export function renderLayout({ title, description, body })  // 内部使用，�
 
 要求：移动优先、深色+浅色跟随系统（`prefers-color-scheme`）、内联 `<style>`、无外部字体/CDN、
 图片 `loading="lazy"`、`<a>` 指向站内路由（`/u/:name`、`/status/:id`、`/search?q=`）。
-负面/敏感内容（sensitive=true）默认模糊并带"显示"按钮（纯 CSS/内联 JS 即可）。
+负面/敏感内容（sensitive=true）默认隐藏（由 Cookie `xp_sensitive` 控制），展示时不模糊；设置页可切换。
 
 ## Worker 入口 `src/index.js`（Lead 负责）
 
@@ -82,6 +89,7 @@ export default { async fetch(request, env, ctx) { ... } }
 | `/search?q=&f=latest|top` | 搜索页 |
 | `/media/*` | 媒体代理（白名单 pbs.twimg.com / video.twimg.com / abs.twimg.com） |
 | `/api/tweet/:id`, `/api/user/:name`, `/api/search?q=` | JSON |
+| `/settings?ui=&tr=&sensitive=hide|show&back=` | 保存偏好 Cookie 后 302（含 `xp_sensitive`） |
 | `/health` | 健康检查 |
 
 ## 本地开发 `scripts/dev.mjs`（子代理 C 负责）
