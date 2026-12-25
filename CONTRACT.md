@@ -30,7 +30,8 @@ export function proxyMediaUrl(absUrl)               // -> '/media/pbs.twimg.com/
   stats: { replies: 3, reposts: 12, likes: 2150, views: "12.3K" },  // 数字或 null
   media: [ // 已过代理的 URL
     { type: "photo"|"video"|"gif", src: "/media/pbs.twimg.com/media/HXuUxrmakAAW0PQ?format=jpg&name=large",
-      poster: "/media/...jpg"|null, width: 1200, height: 1600, alt: "图片描述或空串" }
+      poster: "/media/...jpg"|null, original: "/media/...",
+      width: 1200, height: 1600, alt: "图片描述或空串", durationMs: 12833 /* 仅视频 */ }
   ],
   quoted: Tweet|null,
   replyTo: { screenName: "foo", id: "123" }|null,
@@ -56,6 +57,9 @@ API `/api/tweet/:id`、`/api/tweet/:id/replies`、`/api/user/:name`、`/api/sear
 `?sensitive=hide|show`（兼容 `?include_sensitive=0|1`）；无查询参数时读 `xp_sensitive` Cookie，
 仍无则默认 `show`。响应追加 `sensitiveFilter: 'hide'|'show'` 与 `filteredSensitive: number`；
 被隐藏的单帖返回 HTTP 200，`tweet.filtered=true`，`text/media/quoted` 为空。
+
+媒体播放（v1.2 追加）：视频 `src` 选择 ≤2.5 Mbps 的 720p 级 MP4 变体，`original` 保留最高码率；
+页面使用自研播放器（无原生 controls、默认不加载、离屏释放），`/media` 对视频统一 `Cache-Control: no-store`。
 
 ## 页面层 `src/pages/`（子代理 B 负责）
 

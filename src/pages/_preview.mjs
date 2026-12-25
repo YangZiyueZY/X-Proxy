@@ -209,10 +209,16 @@ has(sensitive, 'class="tweet tweet--detail sensitive"', "敏感内容 sensitive 
 has(sensitive, 'data-sensitive="true"', "敏感内容 data-sensitive 标记");
 has(sensitive, 'sensitive-badge', "展示模式下带敏感内容标签");
 hasNot(sensitive, 'class="sensitive-filter"', "展示模式不显示过滤占位");
-has(sensitive, 'class="media media--single media--video"', "视频单媒体容器");
+has(sensitive, 'class="xp-player', "视频自定义播放器容器");
+has(sensitive, 'data-xp-player', "视频播放器 data 标记");
 has(sensitive, "<video", "视频内联播放器");
-has(sensitive, "controls", "视频带控制条");
-has(sensitive, "poster=", "视频带封面图");
+has(sensitive, "preload=\"none\"", "视频默认不预加载");
+has(sensitive, 'data-xp-big', "播放器自带大播放按钮");
+has(sensitive, 'class="xp-player-controls"', "播放器自带控制条");
+has(sensitive, "aspect-ratio:4/5", "播放器统一 4:5 舞台");
+has(sensitive, "MAX_LOADED", "页面注入播放器脚本");
+check("视频未使用原生 controls 属性", !/<video[^>]*\scontrols(?:\s|>)/.test(sensitive), "仍存在 controls 属性");
+has(sensitive, 'class="xp-player-poster"', "视频封面由懒加载图片承载");
 has(sensitive, "88.1K", "视频帖浏览数");
 
 const sensitiveHidden = outputs["status-sensitive-hidden.html"];
@@ -362,7 +368,8 @@ const videoNoPoster = Object.assign({}, tweetVideoSensitive, {
 });
 const videoNoPosterHtml = renderStatusPage({ tweet: videoNoPoster, replies: [], showSensitive: true });
 has(videoNoPosterHtml, "<video", "缺 poster 时仍渲染播放器");
-has(videoNoPosterHtml, "下载视频", "缺 poster 时有下载兜底");
+has(videoNoPosterHtml, "xp-player-poster--empty", "缺 poster 时仍使用统一播放器占位");
+has(videoNoPosterHtml, "打开原视频", "缺 poster 时有原视频兜底");
 checkBalanced(videoNoPosterHtml, "无 poster 视频页");
 outputs["status-video-no-poster.html"] = videoNoPosterHtml;
 
@@ -681,6 +688,10 @@ has(docsZh, "GET /settings", "文档含设置端点行");
 has(docsZh, "8 · 翻译与设置", "文档含翻译与设置小节");
 has(docsZh, "9 · 敏感内容过滤", "文档含敏感内容过滤小节");
 has(docsZh, "sensitive=hide", "文档含 API sensitive 参数示例");
+has(docsZh, "media 字段", "文档含媒体对象字段说明");
+has(docsZh, "include_sensitive", "文档含 include_sensitive 参数");
+has(docsZh, "x-sensitive-filter", "文档含过滤响应头说明");
+has(docsZh, "720x1308", "文档含视频变体示例");
 has(docsZh, 'aria-current="page"', "文档页导航高亮");
 
 const docsEn = outputs["docs-en.html"];
@@ -691,6 +702,8 @@ has(docsEn, "Errors and status codes", "英文文档错误码小节");
 has(docsEn, "This instance has no login cookie", "英文文档未配置 Cookie 说明");
 has(docsEn, "video range (returns 206 + Content-Range)", "英文文档代码注释本地化");
 has(docsEn, "Quick start", "英文文档 Quick start");
+has(docsEn, "media fields", "英文文档含媒体对象字段说明");
+has(docsEn, "x-sensitive-filter", "英文文档含过滤响应头说明");
 hasNot(docsEn, "端点总览", "英文文档无中文端点总览");
 hasNot(docsEn, "单条帖子", "英文文档无中文小节标题");
 hasNot(docsEn, "本实例未配置搜索用 Cookie", "英文文档无中文 Cookie 说明");

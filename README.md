@@ -25,6 +25,7 @@
 | 帖子翻译（自动展示译文 + 显示原文切换） | ❌（X 原生翻译需登录） | ✅ | `POST api.x.com/2/grok/translation.json`（NDJSON）；可选 Google 兜底 |
 | 界面语言（中文 / English）与翻译语言偏好 | ✅ | ✅ | Cookie `xp_ui` / `xp_tr`，`/settings` 写入 |
 | 敏感内容过滤（设置开关 / API 参数） | ✅ | ✅ | X 的 `possibly_sensitive`；Cookie `xp_sensitive`，`/settings` 写入 |
+| 自研视频播放器（统一画幅 / 懒加载 / 离屏释放） | ✅ | ✅ | `src/pages/tweet.js` + `src/pages/client.js`；`/media` 取流 |
 
 **为什么搜索必须登录，而且为什么不能只靠 SSR？** 带登录 Cookie 时 `x.com/search?q=&f=live|top` 会内联 20 条结果
 （支持 `&cursor=` 翻页），但 **X 是否给 SSR 取决于边缘节点**：实测同一次部署，
@@ -98,7 +99,7 @@ npm install          # 只装 wrangler（devDependency）
 npm run dev          # http://localhost:8787  （worker 内部 fetch 走 127.0.0.1:7897）
 PORT=8791 npm run dev            # 换端口
 X_PROXY_DISABLE=1 npm run dev    # 不走代理（直连对照，本机直连 x.com 会失败）
-npm test                         # 14 个用例：代理通道 + 真实路由冒烟
+npm test                         # 代理通道 + 真实路由 + 播放器/敏感过滤测试
 ```
 
 dev server 额外提供内存版 `caches` 垫片（`caches.default` 是 workerd 专有），所以 `/media` 在本地也能缓存。
@@ -164,10 +165,11 @@ npx wrangler secret put UPSTREAM_RELAY    # 例如 https://relay.example.com/fet
 | `POST /api/translate`（也支持 GET `?id=&to=&text=&lang=`） | 翻译一条帖子（X 原生优先；失败返回 `{ok:false,reason,message}`） |
 | `/health` | 健康检查 |
 
-缓存策略：HTML 120s（Cache API + `s-maxage`）、媒体 86400s `immutable`、JSON 60s；
+缓存策略：HTML 120s（Cache API + `s-maxage`）、图片 86400s `immutable`、视频 `no-store`、JSON 60s；
 HTML 缓存 key 会带上界面语言、翻译语言与 `xp_sensitive`（`__ui` / `__tr` / `__sensitive`），避免隐藏与展示两种页面互相污染。
-`429` 直接以 429 返回，避免把限流放大。视频走 `<video controls preload="metadata" poster>`；
-`/media/*` 透传 `Range` 并返回 206（带 Range 的请求跳过 Cache API，否则命中整段缓存会破坏拖动）。
+`429` 直接以 429 返回，避免把限流放大。视频使用自研播放器（统一 4:5 舞台、默认不加载、自研控制条）；
+`/media/*` 透传 `Range` 并返回 206（带 Range 的请求跳过 Cache API，否则命中整段缓存会破坏拖动）；
+视频响应（含完整 GET）统一 `Cache-Control: no-store`，不写入 Worker 或浏览器缓存。
 视频默认选择 720p 级别（≤2.5 Mbps）的 MP4 变体，避免 10 Mbps+ 竖屏视频在移动端/代理链路上卡死；
 `media[].original` 仍保留最高码率地址。
 
@@ -176,11 +178,12 @@ HTML 缓存 key 会带上界面语言、翻译语言与 `xp_sensitive`（`__ui` 
 
 分页：X 端单页固定 20 条（`count` 传更大无效），搜索默认合并 2 页约 40 条并保留 `cursor` 继续翻；
 用户主页走 `UserOriginalsTimeline` 每页 20 条 + 「加载更多」。视频直链优先由 `syndication` 补全；
-syndication 返回 403 时改用 GraphQL 详情补（2026-12-24 起），`/media` 透传 `Range`，播放器带原生 controls。
+syndication 返回 403 时改用 GraphQL 详情补（2026-12-24 起），`/media` 透传 `Range`，播放器使用自研控件。
 
 前端：列表/搜索结果整卡可点（内部 @、#、媒体链接仍各自可点）、720px / 420px 两级响应式断点、
-触屏与安全区适配、视频用内联 `<video controls playsinline poster>`（配合 `/media` 的 Range 可拖动进度条）。
+触屏与安全区适配、视频使用统一 4:5 舞台的自研播放器（播放/暂停/进度/静音/全屏/重试；配合 `/media` 的 Range 可拖动进度条）。
 API 文档页在 [`/docs`](https://x.ailian.kdns.fr/docs)，JSON 接口支持任意来源 CORS（含 `OPTIONS` 预检）。
+文档覆盖 `media` 对象字段、`sensitive` / `include_sensitive`、过滤响应头与媒体缓存策略。
 
 ### 翻译与语言设置
 
@@ -222,6 +225,22 @@ API 文档页在 [`/docs`](https://x.ailian.kdns.fr/docs)，JSON 接口支持任
   正文、媒体、引用为空；隐藏的列表项不会出现在数组里。Cookie 驱动的过滤响应带 `Vary: Cookie` 且不公共缓存。
   示例：`curl '/api/tweet/2133774257616265673?sensitive=hide'`。
 
+### 视频播放器与设备缓存
+
+- **自研播放器**：不再使用浏览器原生 controls；播放/暂停、进度条、静音、全屏、重试和原视频入口全部由页面内联脚本实现，无外部依赖。
+- **统一画幅**：所有单视频/GIF 都使用固定 **4:5** 舞台，视频用 `object-fit: contain` 完整显示（横屏上下留黑，竖屏左右留黑），不再因分辨率不同把页面撑成各种高度。
+  播放器最大宽度同时受 `72vh` 限制，桌面和手机都能稳定展示。
+- **视频懒加载**：`<video>` 初始没有 `src`、`preload="none"`，封面用懒加载图片；只有点击播放才取流。页面打开时不会为每条视频加载元数据或解码器。
+- **内存与设备负载控制**：
+  - 同一时间只播放一个视频；
+  - 最多保留 2 个已加载视频源，超出时释放最久未使用且已暂停的源；
+  - 离开视口 15 秒自动暂停并释放视频源，再次播放从上次位置继续；
+  - 标签页隐藏时暂停并释放已加载视频；
+  - 列表卡片使用 `content-visibility: auto`，离屏内容跳过布局/绘制；
+  - 视频响应不写入 Worker/浏览器缓存，避免长期积累大量视频数据。
+- **API 字段**：视频对象里的 `src` 是默认播放地址（720p 级 / ≤2.5 Mbps），`original` 是最高码率地址，供下载或外部客户端使用；
+  详情见 `/docs` 的 `media` 字段说明。
+
 ---
 
 ## 7. 目录结构
@@ -236,13 +255,14 @@ src/prefs.js      偏好 Cookie（xp_ui / xp_tr / xp_sensitive）读写与校验
 src/translate.js  帖子翻译：X 原生 Grok 翻译（NDJSON）+ 可选 Google 兜底 + Cache API
 src/sensitive.js  敏感内容过滤规则：列表过滤、单帖/引用帖脱敏（页面与 API 共用）
 src/pages/        服务端渲染页面（layout / tweet / 各页面，内联 CSS，深浅色自适应）
-src/pages/i18n.js  中/英字典（184 key × 2）与语言归一化
-src/pages/client.js 页面内联脚本（i18n 配置、首页链接表单、译文懒加载）
+src/pages/i18n.js  中/英字典与语言归一化
+src/pages/client.js 页面内联脚本（i18n 配置、首页链接表单、译文懒加载、自研视频播放器）
 scripts/dev.mjs   本地 dev server（注入走代理的 fetch + caches 垫片）
 scripts/proxy-fetch.mjs  手写 CONNECT 隧道 + HTTP/1.1 解析的 fetch 兼容实现
 test/             node:test 用例（代理通道、真实路由冒烟）
 test/sensitive.test.mjs  敏感内容偏好、过滤规则与页面渲染单元测试
 test/media.test.mjs      视频变体选择（720p 默认播放 / 原画保留）单元测试
+test/player.test.mjs     自研播放器标记、画幅、懒加载与释放逻辑单元测试
 research/         接口侦察记录（SSR 内联数据结构、GraphQL 现状、复跑脚本）
 ```
 
@@ -273,7 +293,7 @@ research/         接口侦察记录（SSR 内联数据结构、GraphQL 现状�
 - 搜索/时间线依赖登录 Cookie；Cookie 失效会退回"未授权"提示页。
 - X 的 SSR 数据结构随时会变：所有解析都有 `syndication` 与 `og:` 两级兜底；解析失败返回明确错误页而不是白屏。
 - 敏感内容过滤完全依赖 X 的 `sensitive` 标记；如果账号没有给帖子打标，代理会按正常内容展示。
-- Worker 免费版单请求 CPU 10ms 级别不适用于超大视频；`/media` 只缓存 < 20MB 的响应，大视频直接流式透传。
+- Worker 免费版单请求 CPU 10ms 级别不适用于超大视频；`/media` 只缓存 < 20MB 的图片，视频一律 `no-store` 流式透传。
 - 仅供个人阅读使用，请遵守 X 的服务条款；不要用于批量抓取或再分发内容。
 
 ## 10. 开源协议

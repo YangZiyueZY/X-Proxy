@@ -38,6 +38,18 @@ const ICON_PATHS = {
 const PLAY_SVG =
   '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="10.5" fill="rgba(0,0,0,.55)" stroke="rgba(255,255,255,.92)" stroke-width="1.5"/><path d="M9.8 7.5v9l7.4-4.5z" fill="#fff"/></svg>';
 
+/* ============================== 自研播放器图标 ============================== */
+const PLAYER_ICONS = {
+  play: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M8 5.14v13.72L19 12z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 5h3.2v14H7zM13.8 5H17v14h-3.2z"/></svg>',
+  replay: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 5V1L7 6l5 5V7c3.31 0 6 2.69 6 6s-2.69 6-6 6-6-2.69-6-6H4c0 4.42 3.58 8 8 8s8-3.58 8-8-3.58-8-8-8z"/></svg>',
+  volume: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>',
+  muted: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 9v6h4l5 5V4L7 9H3zm13.2 3 2.3-2.3-1.4-1.4-2.3 2.3-2.3-2.3-1.4 1.4 2.3 2.3-2.3 2.3 1.4 1.4 2.3-2.3 2.3 2.3 1.4-1.4z"/></svg>',
+  expand: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>',
+  collapse: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg>',
+  open: '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 3h7v7h-2V6.41l-9.29 9.3-1.42-1.42 9.3-9.29H14V3zM5 5h6v2H7v10h10v-4h2v6H5V5z"/></svg>',
+};
+
 const VERIFIED_PATH =
   "M22.25 12c0-1.43-.88-2.67-2.19-3.34.46-1.39.2-2.9-.81-3.91s-2.52-1.27-3.91-.81c-.67-1.31-1.91-2.19-3.34-2.19s-2.67.88-3.34 2.19c-1.39-.46-2.9-.2-3.91.81s-1.27 2.52-.81 3.91c-1.31.67-2.19 1.91-2.19 3.34s.88 2.67 2.19 3.34c-.46 1.39-.2 2.9.81 3.91s2.52 1.27 3.91.81c.67 1.31 1.91 2.19 3.34 2.19s2.67-.88 3.34-2.19c1.39.46 2.9.2 3.91-.81s1.27-2.52.81-3.91c1.31-.67 2.19-1.91 2.19-3.34zm-11.71 4.2L6.8 12.46l1.41-1.42 2.26 2.26 4.8-5.23 1.47 1.36-6.2 6.77z";
 
@@ -175,7 +187,76 @@ function mediaImg(media, altText, eager) {
   }
   return (
     '<img src="' + escapeAttr(imageSrc) + '" alt="' + escapeAttr(altText) +
-    '" loading="' + (eager ? "eager" : "lazy") + '" decoding="async">'
+    '" loading="' + (eager ? "eager" : "lazy") + '" decoding="async" fetchpriority="' + (eager ? "high" : "low") + '">'
+  );
+}
+
+function renderVideoPlayer(media, eager, lang) {
+  const src = firstText(media.src);
+  const poster = firstText(media.poster);
+  const original = firstText(media.original) || src;
+  const label = mediaLabel(media, lang);
+  const alt = firstText(media.alt, label);
+  const isGif = media.type === "gif";
+  const aria = t(lang, "player.aria", { label: label, alt: alt });
+  const playLabel = t(lang, "player.play");
+  const muteLabel = t(lang, "player.mute");
+  const fullLabel = t(lang, "player.fullscreen");
+  const openLabel = t(lang, "player.openOriginal");
+  const posterHtml = poster
+    ? '<img class="xp-player-poster" src="' + escapeAttr(poster) + '" alt="" loading="' +
+      (eager ? "eager" : "lazy") + '" decoding="async" fetchpriority="' + (eager ? "high" : "low") +
+      '" draggable="false">'
+    : '<span class="xp-player-poster xp-player-poster--empty" aria-hidden="true">' + PLAY_SVG + "</span>";
+  const muteBtn = isGif
+    ? ""
+    : '<button type="button" class="xp-player-btn" data-xp-mute aria-label="' + escapeAttr(muteLabel) + '">' +
+      '<span class="xp-player-icon xp-icon-volume" aria-hidden="true">' + PLAYER_ICONS.volume + "</span>" +
+      '<span class="xp-player-icon xp-icon-muted" aria-hidden="true">' + PLAYER_ICONS.muted + "</span>" +
+      "</button>";
+  return (
+    '<div class="xp-player' + (isGif ? " xp-player--gif" : "") + ' is-paused" data-xp-player' +
+      ' data-src="' + escapeAttr(src) + '" data-original="' + escapeAttr(original) + '"' +
+      ' data-loop="' + (isGif ? "1" : "0") + '" role="group" aria-label="' + escapeAttr(aria) + '">' +
+      '<div class="xp-player-stage">' +
+      posterHtml +
+      '<video class="xp-player-video" data-xp-video preload="none" playsinline webkit-playsinline' +
+      ' aria-hidden="true" tabindex="-1"></video>' +
+      '<div class="xp-player-shade" aria-hidden="true"></div>' +
+      '<span class="xp-player-tag">' + escapeHtml(label) + "</span>" +
+      '<button type="button" class="xp-player-big" data-xp-big aria-label="' + escapeAttr(playLabel) + '">' +
+      '<span class="xp-player-icon xp-icon-play" aria-hidden="true">' + PLAYER_ICONS.play + "</span>" +
+      '<span class="xp-player-icon xp-icon-replay" aria-hidden="true">' + PLAYER_ICONS.replay + "</span>" +
+      "</button>" +
+      '<span class="xp-player-spinner" data-xp-spinner aria-hidden="true"></span>' +
+      '<div class="xp-player-error" data-xp-error role="alert">' +
+      '<span class="xp-player-error-text">' + escapeHtml(t(lang, "player.error")) + "</span>" +
+      '<div class="xp-player-error-actions">' +
+      '<button type="button" class="xp-player-retry" data-xp-retry>' + escapeHtml(t(lang, "player.retry")) + "</button>" +
+      '<a class="xp-player-retry" href="' + escapeAttr(original) + '" target="_blank" rel="nofollow noopener">' +
+      escapeHtml(openLabel) + "</a>" +
+      "</div></div>" +
+      '<div class="xp-player-controls" data-xp-controls>' +
+      '<button type="button" class="xp-player-btn xp-player-toggle" data-xp-toggle aria-label="' + escapeAttr(playLabel) + '">' +
+      '<span class="xp-player-icon xp-icon-play" aria-hidden="true">' + PLAYER_ICONS.play + "</span>" +
+      '<span class="xp-player-icon xp-icon-pause" aria-hidden="true">' + PLAYER_ICONS.pause + "</span>" +
+      "</button>" +
+      '<input class="xp-player-seek" data-xp-seek type="range" min="0" max="1000" step="1" value="0" aria-label="' +
+      escapeAttr(t(lang, "player.seek")) + '" disabled>' +
+      '<span class="xp-player-time" data-xp-time>0:00 / 0:00</span>' +
+      muteBtn +
+      '<button type="button" class="xp-player-btn" data-xp-full aria-label="' + escapeAttr(fullLabel) + '">' +
+      '<span class="xp-player-icon xp-icon-expand" aria-hidden="true">' + PLAYER_ICONS.expand + "</span>" +
+      '<span class="xp-player-icon xp-icon-collapse" aria-hidden="true">' + PLAYER_ICONS.collapse + "</span>" +
+      "</button>" +
+      '<a class="xp-player-btn xp-player-open" href="' + escapeAttr(original) + '" target="_blank" rel="nofollow noopener" aria-label="' + escapeAttr(openLabel) + '">' +
+      '<span class="xp-player-icon xp-icon-open" aria-hidden="true">' + PLAYER_ICONS.open + "</span>" +
+      "</a>" +
+      "</div>" +
+      '<noscript><a class="xp-player-noscript" href="' + escapeAttr(original) + '" target="_blank" rel="nofollow noopener">' +
+      escapeHtml(openLabel) + "</a></noscript>" +
+      "</div>" +
+      "</div>"
   );
 }
 
@@ -189,7 +270,7 @@ function renderSingleMedia(media, eager, lang) {
     const alt = firstText(media.alt, label);
     const poster = firstText(media.poster);
     const inner = poster
-      ? '<img src="' + escapeAttr(poster) + '" alt="' + escapeAttr(alt) + '" loading="lazy" decoding="async">'
+      ? '<img src="' + escapeAttr(poster) + '" alt="' + escapeAttr(alt) + '" loading="lazy" decoding="async" fetchpriority="low">'
       : '<span class="media-placeholder">' + icon("play") + "<span>" + escapeHtml(alt) + "</span></span>";
     return (
       '<span class="media media--single media--video" style="--ar:' + ratio + '">' +
@@ -207,20 +288,9 @@ function renderSingleMedia(media, eager, lang) {
   const kind = isVideo ? "media--video" : "media--photo";
   const aria = escapeAttr(t(lang, "media.aria", { label: label, alt: alt }));
 
-  // 视频/GIF 直接内联播放器：/media/* 已透传 Range，可拖动进度条
+  // 视频/GIF 使用自研播放器：统一 4:5 舞台、延迟取流、自定义控件
   if (isVideo) {
-    const poster = firstText(media.poster);
-    const posterAttr = poster ? ' poster="' + escapeAttr(poster) + '"' : "";
-    const playback = media.type === "gif"
-      ? "autoplay loop muted playsinline webkit-playsinline"
-      : 'controls preload="metadata" playsinline webkit-playsinline';
-    return (
-      '<video class="media media--single ' + kind + '" ' + playback + posterAttr +
-      ' style="--ar:' + ratio + '" aria-label="' + aria + '">' +
-      '<source src="' + escapeAttr(src) + '" type="video/mp4">' +
-      '<a href="' + escapeAttr(src) + '" target="_blank" rel="nofollow noopener">' +
-      escapeHtml(t(lang, "media.download", { label: label })) + "</a></video>"
-    );
+    return renderVideoPlayer(media, eager, lang);
   }
 
   return (

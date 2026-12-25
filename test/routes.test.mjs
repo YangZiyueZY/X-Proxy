@@ -33,6 +33,9 @@ const SENSITIVE_ID = process.env.X_PROXY_TEST_SENSITIVE_ID || '21337742576162656
 const MEDIA_PATH =
   process.env.X_PROXY_TEST_MEDIA ||
   '/media/pbs.twimg.com/media/HXuUxrmakAAW0PQ?format=jpg&name=large';
+const VIDEO_PATH =
+  process.env.X_PROXY_TEST_VIDEO ||
+  '/media/video.twimg.com/amplify_video/2133612941987508224/vid/avc1/720x1308/JLpEcy1VuOn6kDF8.mp4?tag=29';
 
 const hasWorker = fs.existsSync(path.join(ROOT, 'src', 'index.js'));
 const pagesDir = path.join(ROOT, 'src', 'pages');
@@ -347,6 +350,24 @@ test('媒体代理 /media/* 透传图片（需要网络）', async (t) => {
   assert.ok(bytes.length > 1000, `图片字节数应 > 1000，实际 ${bytes.length}`);
   assert.deepEqual([...bytes.subarray(0, 3)], [0xff, 0xd8, 0xff], 'JPEG 字节流被破坏');
   console.log(`  ✔ /media/* -> 200, ${bytes.length} 字节, ${elapsed}ms`);
+});
+
+test('/media 视频：完整响应 no-store，不进入 Worker/浏览器缓存（需要网络）', async (t) => {
+  if (skipIfNotReady(t)) return;
+  if (skipIfNoLive(t)) return;
+
+  const first = await fetchLocal(VIDEO_PATH, { method: 'HEAD' });
+  if (first.res.status !== 200) {
+    t.skip(`视频示例当前不可用（HTTP ${first.res.status}），跳过缓存头用例`);
+    return;
+  }
+  assert.match(first.res.headers.get('cache-control') || '', /no-store/i, '视频完整响应应为 no-store');
+  assert.notEqual(first.res.headers.get('x-proxy-cache'), 'HIT', '视频不应命中 Worker Cache API');
+
+  const second = await fetchLocal(VIDEO_PATH, { method: 'HEAD' });
+  assert.match(second.res.headers.get('cache-control') || '', /no-store/i, '第二次视频响应仍应 no-store');
+  assert.notEqual(second.res.headers.get('x-proxy-cache'), 'HIT', '视频不应被写入 Cache API');
+  console.log('  ✔ /media 视频 -> no-store，无 x-proxy-cache HIT');
 });
 
 test('dev server 日志包含请求行（方法/路径/状态/耗时）', async (t) => {

@@ -512,11 +512,14 @@ async function proxyMedia(request, url, env, ctx) {
   const target = 'https://' + host + pathPart + url.search;
   const cacheKey = new Request(target, { method: 'GET' });
   const cache = caches.default;
+  const isVideo = host === 'video.twimg.com';
 
   // 透传 Range：video.twimg.com 支持 206，缺了它视频无法拖动进度条。
   // 注意 Cache API 不区分 Range，命中缓存会把整段响应喂给分片请求 —— 有 Range 时跳过缓存。
+  // 视频（含完整 GET）不写入 Worker / 浏览器缓存：避免大量视频拖垮设备磁盘与 Worker 存储。
   const range = request.headers.get('range');
-  if (!range) {
+  const cacheable = !range && !isVideo;
+  if (cacheable) {
     const hit = await cache.match(cacheKey);
     if (hit) {
       const headers = new Headers(hit.headers);
@@ -543,13 +546,16 @@ async function proxyMedia(request, url, env, ctx) {
     if (v) headers.set(h, v);
   }
   if (!headers.has('accept-ranges')) headers.set('accept-ranges', 'bytes');
-  headers.set('cache-control', range ? 'no-store' : 'public, max-age=' + MEDIA_CACHE_SECONDS + ', immutable');
+  headers.set(
+    'cache-control',
+    cacheable ? 'public, max-age=' + MEDIA_CACHE_SECONDS + ', immutable' : 'no-store',
+  );
   headers.set('access-control-allow-origin', '*');
 
   const response = new Response(upstream.body, { status: upstream.status, headers });
-  // 只缓存完整的成功响应（图片/短视频）；分片响应与 >20MB 的直传不缓存
+  // 只缓存完整的成功图片；分片响应、视频与 >20MB 的直传不缓存
   const size = Number(headers.get('content-length') || 0);
-  if (!range && upstream.status === 200 && size > 0 && size < 20 * 1024 * 1024) {
+  if (cacheable && upstream.status === 200 && size > 0 && size < 20 * 1024 * 1024) {
     ctx.waitUntil(cache.put(cacheKey, response.clone()).catch(() => {}));
   }
   return response;

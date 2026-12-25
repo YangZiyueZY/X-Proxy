@@ -74,6 +74,10 @@ export function renderDocsPage(options = {}) {
     <section class="docs-section">
       <h2>${escapeHtml(t0("docs.s1.title"))}</h2>
       <p class="section-desc">${t0("docs.s1.desc")}</p>
+      ${params([
+        { name: "sensitive", desc: t0("docs.param.sensitiveApi") },
+        { name: "include_sensitive", desc: t0("docs.param.includeSensitive") },
+      ], lang)}
       ${code("curl '" + base + "/api/tweet/2124455279358247136'")}
       ${code(
         "fetch('" + base + "/api/tweet/2124455279358247136')\n" +
@@ -93,8 +97,9 @@ export function renderDocsPage(options = {}) {
           '    "text": "#二次元 #cosplay #原神 #茜特菈莉",\n' +
           '    "author": { "name": "Douyin cos", "screenName": "ItsMell326821", "avatar": "/media/...", "verified": false },\n' +
           '    "stats": { "replies": 8, "reposts": 43, "likes": 2150, "quotes": 0, "views": "50.2K" },\n' +
-          '    "media": [{ "type": "photo", "src": "/media/pbs.twimg.com/media/...?format=jpg&name=large", "width": 1080, "height": 1935 }]\n' +
-          '    "media": [{ "type": "photo", "src": "/media/pbs.twimg.com/media/...?format=jpg&name=large", "width": 1080, "height": 1935 }],\n' +
+          '    "media": [{ "type": "photo", "src": "/media/pbs.twimg.com/media/...?format=jpg&name=large",\n' +
+          '                "poster": null, "original": "/media/pbs.twimg.com/media/...?format=jpg&name=4096x4096",\n' +
+          '                "width": 1080, "height": 1935, "alt": "" }],\n' +
           '    "sensitive": false\n' +
           "  },\n" +
           '  "replies": [ /* ' + t0("docs.sample.sameTweet") + " */ ],\n" +
@@ -104,10 +109,25 @@ export function renderDocsPage(options = {}) {
           "}"
       )}
       <p class="docs-note">${t0("docs.s1.note")}</p>
+      <p class="section-desc" style="margin-top:14px">${t0("docs.s1.mediaDesc")}</p>
+      ${code(
+        "{\n" +
+          '  "type": "video",\n' +
+          '  "src": "/media/video.twimg.com/amplify_video/.../vid/avc1/720x1308/xxx.mp4?tag=29",\n' +
+          '  "poster": "/media/pbs.twimg.com/amplify_video_thumb/...?format=jpg&name=large",\n' +
+          '  "original": "/media/video.twimg.com/amplify_video/.../vid/avc1/1408x2560/xxx.mp4?tag=29",\n' +
+          '  "width": 1408, "height": 2560, "alt": "", "durationMs": 12833\n' +
+          "}"
+      )}
       <p class="section-desc" style="margin-top:14px">${t0("docs.s1.repliesDesc")}</p>
+      ${params([
+        { name: "cursor", desc: t0("docs.param.cursor") },
+        { name: "sensitive", desc: t0("docs.param.sensitiveApi") },
+        { name: "include_sensitive", desc: t0("docs.param.includeSensitive") },
+      ], lang)}
       ${code(
         "curl '" + base + "/api/tweet/2118553962706055661/replies'\n" +
-          "# => { \"replies\": [...], \"cursor\": \"DAAKCgAB...\" }\n" +
+          "# => { \"replies\": [...], \"cursor\": \"DAAKCgAB...\", \"sensitiveFilter\": \"show\", \"filteredSensitive\": 0 }\n" +
           "curl '" + base + "/api/tweet/2118553962706055661/replies?cursor=DAAKCgAB...'"
       )}
     </section>
@@ -115,16 +135,22 @@ export function renderDocsPage(options = {}) {
     <section class="docs-section">
       <h2>${escapeHtml(t0("docs.s2.title"))}</h2>
       <p class="section-desc">${t0("docs.s2.desc")}</p>
-      ${params([{ name: "cursor", desc: t0("docs.param.cursor") }], lang)}
+      ${params([
+        { name: "cursor", desc: t0("docs.param.cursor") },
+        { name: "sensitive", desc: t0("docs.param.sensitiveApi") },
+        { name: "include_sensitive", desc: t0("docs.param.includeSensitive") },
+      ], lang)}
       ${code("curl '" + base + "/api/user/ItsMell326821'")}
       ${code(
         "{\n" +
           '  "user": { "id": "2050648140106313728", "name": "Douyin cos", "screenName": "ItsMell326821",\n' +
           '            "followers": 31172, "following": 3, "tweets": 441, "joinedAt": "2026-05-01T00:00:00.000Z" },\n' +
           '  "tweets": [ /* Tweet[] */ ],\n' +
-          '  "source": "ssr"\n' +
+          '  "source": "ssr",\n' +
+          '  "sensitiveFilter": "show", "filteredSensitive": 0\n' +
           "}"
       )}
+      <p class="docs-note">${t0("docs.s2.note")}</p>
     </section>
 
     <section class="docs-section">
@@ -138,6 +164,8 @@ export function renderDocsPage(options = {}) {
         { name: "f", desc: t0("docs.param.f") },
         { name: "cursor", desc: t0("docs.param.cursor") },
         { name: "pages", desc: t0("docs.param.pages") },
+        { name: "sensitive", desc: t0("docs.param.sensitiveApi") },
+        { name: "include_sensitive", desc: t0("docs.param.includeSensitive") },
       ], lang)}
       ${code("curl '" + base + "/api/search?q=%E5%8E%9F%E7%A5%9E&f=latest'")}
       ${code(
@@ -145,7 +173,8 @@ export function renderDocsPage(options = {}) {
           '  "query": "原神", "product": "Latest",\n' +
           '  "tweets": [ /* Tweet[] */ ],\n' +
           '  "cursor": "DAADDAABCgAB...",\n' +
-          '  "source": "graphql"\n' +
+          '  "source": "graphql",\n' +
+          '  "sensitiveFilter": "show", "filteredSensitive": 0\n' +
           "}"
       )}
       <p class="docs-note">${t0("docs.s3.note")}</p>
@@ -194,6 +223,7 @@ export function renderDocsPage(options = {}) {
       <h2>${escapeHtml(t0("docs.s6.title"))}</h2>
       <ul class="docs-params">
         <li>${t0("docs.s6.cache")}</li>
+        <li>${t0("docs.s6.headers")}</li>
         <li>${t0("docs.s6.rate")}</li>
         <li>${t0("docs.s6.share")}</li>
       </ul>
