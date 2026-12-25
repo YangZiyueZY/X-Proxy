@@ -2,6 +2,9 @@
 
 export const ALLOWED_MEDIA_HOSTS = ['pbs.twimg.com', 'video.twimg.com', 'abs.twimg.com'];
 
+/** 网页默认播放的 MP4 码率上限：优先选 720p 级别，避免高码率竖屏视频在移动端/代理链路上卡死。 */
+export const DEFAULT_VIDEO_MAX_BITRATE = 2500000;
+
 export function isAllowedMediaHost(host) {
   return ALLOWED_MEDIA_HOSTS.includes(host);
 }
@@ -25,6 +28,26 @@ export function sizedPhotoUrl(absUrl, size = 'large', format = 'jpg') {
   if (!absUrl) return '';
   const base = String(absUrl).replace(/\?.*$/, '').replace(/\.(jpg|jpeg|png|webp|gif)$/i, '');
   return base + '?format=' + format + '&name=' + size;
+}
+
+/**
+ * 从 X 的 video variants 中选择网页播放变体和原画变体。
+ * - playback：最高不超过 2.5 Mbps 的 MP4；没有则退回最高码率
+ * - original：最高码率 MP4，供下载/外部客户端使用
+ * 仅接受 video/mp4，忽略 HLS（需要额外代理 m3u8/切片，当前不做）。
+ */
+export function pickVideoVariants(variants) {
+  const list = (Array.isArray(variants) ? variants : []).filter(
+    (v) => v && v.content_type === 'video/mp4' && v.url,
+  );
+  if (!list.length) return { playback: null, original: null };
+  const sorted = list.slice().sort((a, b) => (Number(b.bitrate) || 0) - (Number(a.bitrate) || 0));
+  const playback =
+    sorted.find((v) => {
+      const bitrate = Number(v.bitrate) || 0;
+      return bitrate > 0 && bitrate <= DEFAULT_VIDEO_MAX_BITRATE;
+    }) || sorted[0];
+  return { playback, original: sorted[0] };
 }
 
 /** 数字格式化：1234 -> 1.2K，31172 -> 31.2K */

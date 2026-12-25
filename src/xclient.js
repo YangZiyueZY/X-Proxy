@@ -7,7 +7,7 @@
  *  3. GraphQL（api.x.com/i/api/graphql）—— 需要 guest token 或登录 Cookie，用于搜索
  */
 
-import { proxyMediaUrl, sizedPhotoUrl, isAllowedMediaHost, formatCount } from './media.js';
+import { proxyMediaUrl, sizedPhotoUrl, isAllowedMediaHost, formatCount, pickVideoVariants } from './media.js';
 import { extractInlineData, parseStatusData, parseProfileData, parseProfileMarkup, normalizeTweet } from './ssr.js';
 
 export { proxyMediaUrl, sizedPhotoUrl, isAllowedMediaHost, formatCount };
@@ -95,14 +95,6 @@ export async function fetchSyndicationTweet(ctx, tweetId) {
   return normalizeSyndicationTweet(json);
 }
 
-function pickVideoVariant(videoInfo) {
-  const variants = (videoInfo && videoInfo.variants) || [];
-  const mp4 = variants.filter((v) => v.content_type === 'video/mp4' && v.url);
-  if (!mp4.length) return null;
-  mp4.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-  return mp4[0].url;
-}
-
 export function normalizeSyndicationTweet(src) {
   const media = [];
   for (const m of src.mediaDetails || src.photos || []) {
@@ -120,13 +112,14 @@ export function normalizeSyndicationTweet(src) {
         alt: m.ext_alt_text || '',
       });
     } else {
-      const videoUrl = pickVideoVariant(m.video_info);
+      const picked = pickVideoVariants(m.video_info && m.video_info.variants);
+      const videoUrl = picked.playback && picked.playback.url;
       if (!videoUrl) continue;
       media.push({
         type: type === 'animated_gif' ? 'gif' : 'video',
         src: proxyMediaUrl(videoUrl),
         poster: proxyMediaUrl(sizedPhotoUrl(base, 'large', 'jpg')),
-        original: proxyMediaUrl(videoUrl),
+        original: proxyMediaUrl(picked.original.url),
         width: info.width || null,
         height: info.height || null,
         durationMs: m.video_info && m.video_info.duration_millis ? m.video_info.duration_millis : null,

@@ -166,8 +166,10 @@ npx wrangler secret put UPSTREAM_RELAY    # 例如 https://relay.example.com/fet
 
 缓存策略：HTML 120s（Cache API + `s-maxage`）、媒体 86400s `immutable`、JSON 60s；
 HTML 缓存 key 会带上界面语言、翻译语言与 `xp_sensitive`（`__ui` / `__tr` / `__sensitive`），避免隐藏与展示两种页面互相污染。
-`429` 直接以 429 返回，避免把限流放大。视频走 `<video controls preload="none" poster>`，
+`429` 直接以 429 返回，避免把限流放大。视频走 `<video controls preload="metadata" poster>`；
 `/media/*` 透传 `Range` 并返回 206（带 Range 的请求跳过 Cache API，否则命中整段缓存会破坏拖动）。
+视频默认选择 720p 级别（≤2.5 Mbps）的 MP4 变体，避免 10 Mbps+ 竖屏视频在移动端/代理链路上卡死；
+`media[].original` 仍保留最高码率地址。
 
 回复：帖子页只内联几条，登录态下改用 `TweetDetail` 取第一页（约 36 条），
 页脚「加载更多回复」用 `ShowMoreThreads` 游标继续翻（`/status/:id?r=…`，API 为 `/api/tweet/:id/replies`）。
@@ -240,6 +242,7 @@ scripts/dev.mjs   本地 dev server（注入走代理的 fetch + caches 垫片�
 scripts/proxy-fetch.mjs  手写 CONNECT 隧道 + HTTP/1.1 解析的 fetch 兼容实现
 test/             node:test 用例（代理通道、真实路由冒烟）
 test/sensitive.test.mjs  敏感内容偏好、过滤规则与页面渲染单元测试
+test/media.test.mjs      视频变体选择（720p 默认播放 / 原画保留）单元测试
 research/         接口侦察记录（SSR 内联数据结构、GraphQL 现状、复跑脚本）
 ```
 

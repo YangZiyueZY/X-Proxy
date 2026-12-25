@@ -5,7 +5,7 @@
  * 因此免登录即可拿到：正文、作者、互动数、浏览数、媒体（含视频变体）、回复串、用户时间线。
  */
 
-import { proxyMediaUrl, sizedPhotoUrl, formatCount } from './media.js';
+import { proxyMediaUrl, sizedPhotoUrl, formatCount, pickVideoVariants } from './media.js';
 
 /* ------------------------------------------------------------------ *
  * 通用 JSON 提取
@@ -129,11 +129,8 @@ function normalizeMedia(m) {
       alt: m.ext_alt_text || '',
     };
   }
-  const variants = ((m.video_info && m.video_info.variants) || []).filter(
-    (v) => v && v.content_type === 'video/mp4' && v.url,
-  );
-  variants.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-  if (!variants.length) {
+  const picked = pickVideoVariants(m.video_info && m.video_info.variants);
+  if (!picked.playback) {
     // 帖子详情页的 SSR 只给视频缩略图、没有 video_info：保留一条占位，稍后用 syndication 补全
     return {
       type: type === 'animated_gif' ? 'gif' : 'video',
@@ -149,9 +146,9 @@ function normalizeMedia(m) {
   }
   return {
     type: type === 'animated_gif' ? 'gif' : 'video',
-    src: proxyMediaUrl(variants[0].url),
+    src: proxyMediaUrl(picked.playback.url),
     poster: proxyMediaUrl(sizedPhotoUrl(base, 'large', 'jpg')),
-    original: proxyMediaUrl(variants[0].url),
+    original: proxyMediaUrl(picked.original.url),
     width: info.width || null,
     height: info.height || null,
     durationMs: (m.video_info && m.video_info.duration_millis) || null,
