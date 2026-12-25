@@ -3,10 +3,14 @@ main = "src/index.js"
 compatibility_date = "2025-11-01"
 workers_dev = true
 
-# 自定义域名（Cloudflare 会自动建 DNS 记录并签发证书）
-routes = [
-  { pattern = "x.ailian.kdns.fr", custom_domain = true }
-]
+# 线上自定义域名 x.ailian.kdns.fr 由外部 CNAME（b6c175a8.3e1460.alidns.io →
+# Cloudflare for SaaS）接入，DNS 记录由外部平台管理，不由 wrangler 托管。
+# 这里若配置 custom_domain，每次部署都会尝试创建/覆盖同名 DNS 记录，Cloudflare 会报
+# 100117（Hostname already has externally managed DNS records）并把构建标记为失败。
+# 若以后改由 Worker 直接托管该域名：先在 DNS 中删除现有记录，再取消下面注释。
+# routes = [
+#   { pattern = "x.ailian.kdns.fr", custom_domain = true }
+# ]
 
 # 可选：KV 用于跨 isolate 缓存（当前实现只依赖 Cache API，不需要 KV）
 # [[kv_namespaces]]

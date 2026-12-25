@@ -129,6 +129,11 @@ routes = [
 ]
 ```
 
+> 本仓库当前线上域名 `x.ailian.kdns.fr` 是通过外部 CNAME（`b6c175a8.3e1460.alidns.io`）接入的，
+> DNS 由外部平台管理，因此 `wrangler.toml` 里**不要**配置 `custom_domain = true`；否则
+> `wrangler deploy` 会因同名 DNS 记录已存在而报 `100117` 并把构建标记为失败（Worker 本身仍会更新成功）。
+> 如果要让 Worker 直接托管域名，需先在 DNS 中删除该主机名的记录，再配置 `custom_domain` 并重新部署。
+
 ### 如果 Cloudflare 出网被 X 拦（403/429）
 
 机房 IP 被 X 风控时，可以让 Worker 通过你自己的中继取数据：任意一台机器上跑一个
